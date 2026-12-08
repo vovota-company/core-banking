@@ -4,8 +4,9 @@ Who does what (see core_apps/portal/rbac.py):
 * payments.view     – Payments Officer, Head of Operations, Compliance Officer, MLRO, Internal Auditor:
                       list payments, translate (read) a message, download the XML or a readable PDF.
 * payments.initiate – Payments Officer: prepare an outgoing payment; record it as sent through SWIFT.
-* payments.receive  – Payments Officer: import an incoming pacs.008; request the credit to the beneficiary.
-* payments.approve  – Head of Operations: release outgoing payments and approve incoming credits.
+* payments.receive  – Payments Officer: import incoming SWIFT files (pacs.008, pacs.002, ...); request the credit
+                      to the beneficiary, decline a payment, request a refund of a payment the other bank rejected.
+* payments.approve  – Head of Operations: release outgoing payments, approve incoming credits and refunds.
 """
 
 from io import BytesIO
@@ -24,8 +25,8 @@ from core_apps.portal.rbac import has_perm, require_perm
 
 from . import iso20022 as iso
 from . import services
-from .forms import CreditForm, OutgoingPaymentForm, TransmittedForm, XmlUploadForm
-from .models import Payment
+from .forms import CreditForm, DeclineForm, OutgoingPaymentForm, TransmittedForm, XmlUploadForm
+from .models import Payment, SwiftMessage
 
 S = Payment.Status
 
@@ -70,8 +71,16 @@ def payment_detail(request, reference):
             and has_perm(user, "payments.receive"):
         ctx["credit_form"] = CreditForm(initial={"account_number": payment.account.account_number
                                                  if payment.account_id else ""})
+    if payment.direction == Payment.Direction.INCOMING and payment.status in (S.RECEIVED, S.FAILED, S.REJECTED) \
+            and has_perm(user, "payments.receive"):
+        ctx["decline_form"] = DeclineForm()
+    if payment.status == S.REJECTED_REMOTE and has_perm(user, "payments.receive"):
+        ctx["can_refund"] = True
     if payment.status == S.RELEASED and has_perm(user, "payments.initiate"):
         ctx["transmit_form"] = TransmittedForm()
+    ctx["swift_messages"] = payment.messages.all()
+    if payment.received_in_id:
+        ctx["received_in"] = payment.received_in
     return render(request, "payments/detail.html", ctx)
 
 
@@ -131,20 +140,20 @@ def download_readable(request, reference):
 
 @require_perm("payments.view")
 def translate(request):
-    """Read any pacs.008 file in plain language. Nothing is stored and no money moves."""
+    """Read any supported ISO 20022 file in plain language. Nothing is stored and no money moves."""
     form = XmlUploadForm(request.POST or None, request.FILES or None)
     sections, error = None, ""
     if request.method == "POST" and form.is_valid():
         try:
-            sections = iso.translate(iso.parse(form.data_bytes))
-        except iso.Pacs008Error as exc:
+            _definition, sections = iso.translate_any(form.data_bytes)
+        except iso.IsoError as exc:
             error = str(exc)
         audit(request, "payment_translated", success=not error, object_type="payment",
               detail=form.cleaned_data["file"].name[:120], failure_reason=error)
         if sections is not None and request.POST.get("as") == "pdf":
-            resp = HttpResponse(_pdf("pacs.008 translation", form.cleaned_data["file"].name, sections),
+            resp = HttpResponse(_pdf("ISO 20022 translation", form.cleaned_data["file"].name, sections),
                                 content_type="application/pdf")
-            resp["Content-Disposition"] = 'attachment; filename="pacs008_readable.pdf"'
+            resp["Content-Disposition"] = 'attachment; filename="iso20022_readable.pdf"'
             return resp
     return render(request, "payments/translate.html", {"form": form, "sections": sections, "error": error})
 
@@ -174,25 +183,24 @@ def new_outgoing(request):
 
 @require_perm("payments.receive")
 def import_incoming(request):
+    """Import any incoming SWIFT file the bank handles; what it does depends on the message type."""
     form = XmlUploadForm(request.POST or None, request.FILES or None)
     if request.method == "POST" and form.is_valid():
         name = form.cleaned_data["file"].name
         try:
-            created, skipped = services.import_incoming(maker=request.user, data=form.data_bytes, filename=name,
-                                                        request=request)
-        except iso.Pacs008Error as exc:
-            audit(request, "payment_import_refused", success=False, object_type="payment", detail=name[:120],
+            result = services.import_message(maker=request.user, data=form.data_bytes, filename=name, request=request)
+        except iso.IsoError as exc:
+            audit(request, "payment_import_refused", success=False, object_type="swift_message", detail=name[:120],
                   failure_reason=str(exc))
             form.add_error("file", str(exc))
         else:
-            if skipped:
-                messages.warning(request, "Already imported, skipped: " + "; ".join(skipped))
-            if created:
-                messages.success(request, f"{len(created)} payment(s) imported. Check the beneficiary account and "
-                                          "request the credit.")
-                if len(created) == 1:
-                    return redirect("payments:detail", reference=created[0].reference)
-            return redirect(f"{reverse('payments:list')}?direction=in&status=received")
+            if result.skipped:
+                messages.warning(request, "Already imported, skipped: " + "; ".join(result.skipped))
+            for line in result.lines:
+                messages.info(request, line)
+            if result.message.msg_type == "pacs.008" and len(result.payments) == 1:
+                return redirect("payments:detail", reference=result.payments[0].reference)
+            return redirect("payments:message", reference=result.message.reference)
     return render(request, "payments/import.html", {"form": form})
 
 
@@ -223,8 +231,11 @@ def mark_transmitted(request, reference):
     if not form.is_valid():
         messages.error(request, "Enter the reference the SWIFT interface gave for this message.")
         return redirect("payments:detail", reference=reference)
+    message = payment.messages.filter(msg_type="pacs.008", status=SwiftMessage.Status.QUEUED).first()
     try:
-        services.mark_transmitted(payment, user=request.user, swift_ack_ref=form.cleaned_data["swift_ack_ref"],
+        if message is None:
+            raise services.PaymentError("This payment has no message waiting in the outbox.")
+        services.mark_transmitted(message, user=request.user, swift_ack_ref=form.cleaned_data["swift_ack_ref"],
                                   request=request)
     except BankingError as exc:
         messages.error(request, str(exc.detail))
@@ -235,6 +246,105 @@ def mark_transmitted(request, reference):
 
 @require_perm("payments.initiate", "payments.approve")
 def outbox(request):
-    items = Payment.objects.filter(direction=Payment.Direction.OUTGOING, status=S.RELEASED).select_related(
-        "account", "approved_by").order_by("approved_at")
-    return render(request, "payments/outbox.html", {"items": items})
+    items = SwiftMessage.objects.filter(direction=SwiftMessage.Direction.OUTGOING,
+                                        status=SwiftMessage.Status.QUEUED).select_related("payment", "created_by")
+    return render(request, "payments/outbox.html", {"items": items.order_by("created_at")})
+
+
+@require_POST
+@require_perm("payments.receive")
+def decline(request, reference):
+    payment = get_object_or_404(Payment, reference=reference)
+    form = DeclineForm(request.POST)
+    if not form.is_valid():
+        messages.error(request, "Choose a reason code; details may use only the SWIFT character set.")
+        return redirect("payments:detail", reference=reference)
+    try:
+        services.decline_incoming(payment, user=request.user, reason_code=form.cleaned_data["reason_code"],
+                                  reason_text=form.cleaned_data["reason_text"], request=request)
+    except BankingError as exc:
+        messages.error(request, str(exc.detail))
+    else:
+        messages.success(request, "Declined. A pacs.002 rejection is in the SWIFT outbox for the sending bank.")
+    return redirect("payments:detail", reference=reference)
+
+
+@require_POST
+@require_perm("payments.receive")
+def refund(request, reference):
+    payment = get_object_or_404(Payment, reference=reference)
+    try:
+        payment = services.request_refund(payment, maker=request.user, request=request)
+    except BankingError as exc:
+        messages.error(request, str(exc.detail))
+    else:
+        messages.success(request, f"Refund sent for approval ({payment.approval_reference}).")
+    return redirect("payments:detail", reference=reference)
+
+
+# ------------------------------------------------------------------ SWIFT messages (all types)
+@require_perm("payments.view")
+def message_list(request):
+    qs = SwiftMessage.objects.select_related("payment", "created_by")
+    direction, msg_type, status = (request.GET.get(k, "") for k in ("direction", "type", "status"))
+    q = request.GET.get("q", "").strip()
+    if direction:
+        qs = qs.filter(direction=direction)
+    if msg_type:
+        qs = qs.filter(msg_type=msg_type)
+    if status:
+        qs = qs.filter(status=status)
+    if q:
+        qs = qs.filter(Q(reference__icontains=q) | Q(message_id__icontains=q) | Q(counterparty_bic__icontains=q)
+                       | Q(payment__reference__icontains=q))
+    page = Paginator(qs, 40).get_page(request.GET.get("page"))
+    types = sorted(set(iso.DESCRIPTIONS))
+    return render(request, "payments/messages.html", {
+        "page": page, "q": q, "direction": direction, "type": msg_type, "status": status, "types": types,
+        "directions": SwiftMessage.Direction.choices, "statuses": SwiftMessage.Status.choices})
+
+
+@require_perm("payments.view")
+def message_detail(request, reference):
+    message = get_object_or_404(SwiftMessage.objects.select_related("payment", "created_by", "transmitted_by"),
+                                reference=reference)
+    try:
+        _definition, sections = iso.translate_any(message.xml)
+        error = ""
+    except iso.IsoError as exc:
+        sections, error = [], str(exc)
+    audit(request, "swift_message_viewed", object_type="swift_message", object_id=str(message.pk),
+          reference=message.reference)
+    ctx = {"message": message, "sections": sections, "error": error,
+           "received_payments": message.received_payments.all()}
+    if message.status == SwiftMessage.Status.QUEUED and has_perm(request.user, "payments.initiate"):
+        ctx["transmit_form"] = TransmittedForm()
+    return render(request, "payments/message.html", ctx)
+
+
+@require_perm("payments.view")
+def message_xml(request, reference):
+    message = get_object_or_404(SwiftMessage, reference=reference)
+    audit(request, "swift_message_downloaded", object_type="swift_message", object_id=str(message.pk),
+          reference=message.reference)
+    resp = HttpResponse(message.xml, content_type="application/xml; charset=utf-8")
+    resp["Content-Disposition"] = f'attachment; filename="{message.filename}"'
+    return resp
+
+
+@require_POST
+@require_perm("payments.initiate")
+def message_transmitted(request, reference):
+    message = get_object_or_404(SwiftMessage, reference=reference)
+    form = TransmittedForm(request.POST)
+    if not form.is_valid():
+        messages.error(request, "Enter the reference the SWIFT interface gave for this message.")
+        return redirect("payments:message", reference=reference)
+    try:
+        services.mark_transmitted(message, user=request.user, swift_ack_ref=form.cleaned_data["swift_ack_ref"],
+                                  request=request)
+    except BankingError as exc:
+        messages.error(request, str(exc.detail))
+    else:
+        messages.success(request, "Recorded as sent through SWIFT.")
+    return redirect("payments:message", reference=reference)

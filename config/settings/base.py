@@ -212,6 +212,8 @@ BANK_NAME = os.getenv("BANK_NAME", "Marov Bank")
 BANK_BIC = os.getenv("BANK_BIC", "MAROBIBI").strip().upper()   # placeholder: set the BIC SWIFT assigned to the bank
 BANK_COUNTRY = os.getenv("BANK_COUNTRY", "BI").strip().upper()
 SWIFT_OUTBOX_DIR = Path(os.getenv("SWIFT_OUTBOX_DIR", str(BASE_DIR / "var" / "swift_outbox")))
+SWIFT_FILE_FORMAT = os.getenv("SWIFT_FILE_FORMAT", "requestpayload")  # or "document" (no AppHdr, if the interface adds it)
+SWIFT_SEND_ACCC = env_bool("SWIFT_SEND_ACCC", True)  # confirm credits back to the sending bank with pacs.002 ACCC
 PACS008_UPLOAD_MAX_BYTES = 1024 * 1024
 
 LOGGING = {

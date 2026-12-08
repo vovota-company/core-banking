@@ -16,7 +16,8 @@ from core_apps.transactions.models import Transaction
 from core_apps.users.models import Branch
 
 from . import iso20022 as iso
-from .models import Payment
+from .iso20022 import common, pacs002
+from .models import Payment, SwiftMessage
 
 OUTBOX = tempfile.mkdtemp(prefix="marov-swift-outbox-")
 
@@ -107,7 +108,7 @@ class Iso20022Tests(BankingTestCase):
 
 
 @override_settings(BANK_BIC="MAROBIBI", SWIFT_OUTBOX_DIR=OUTBOX)
-class PaymentsWorkflowTests(BankingTestCase):
+class PaymentsBase(BankingTestCase):
     def setUp(self):
         super().setUp()
         self.ho = Branch.objects.create(code="HO", name="Head office", is_head_office=True)
@@ -144,6 +145,14 @@ class PaymentsWorkflowTests(BankingTestCase):
         payment.refresh_from_db()
         return done
 
+    def upload(self, data, name="in.xml"):
+        self.login(self.officer)
+        return self.client.post(reverse("payments:import"), {"file": SimpleUploadedFile(name, data)})
+
+
+
+@override_settings(BANK_BIC="MAROBIBI", SWIFT_OUTBOX_DIR=OUTBOX)
+class PaymentsWorkflowTests(PaymentsBase):
     # -- outgoing ------------------------------------------------------------
     def test_outgoing_needs_release_before_any_money_moves(self):
         payment = self.prepare()
@@ -152,7 +161,7 @@ class PaymentsWorkflowTests(BankingTestCase):
         self.acct.refresh_from_db()
         self.assertEqual(self.acct.balance, Decimal("1000.00"))
         self.assertEqual(Transaction.objects.count(), 0)
-        self.assertFalse((Path(OUTBOX) / payment.outbox_filename).exists())
+        self.assertFalse(payment.messages.exists())
         # the officer can neither approve their own payment, nor approve at all
         req = ApprovalRequest.objects.get(reference=payment.approval_reference)
         with self.assertRaises(approvals.ApprovalError):
@@ -173,8 +182,11 @@ class PaymentsWorkflowTests(BankingTestCase):
         self.assertEqual(journal.approved_by, self.head_ops)
         lines = {(l.account.code, l.debit, l.credit) for l in journal.lines.select_related("account")}
         self.assertEqual(lines, {("2010", Decimal("400.00"), Decimal("0")), ("1030", Decimal("0"), Decimal("400.00"))})
-        written = (Path(OUTBOX) / payment.outbox_filename).read_text()
-        self.assertEqual(written, payment.xml)
+        message = payment.messages.get(msg_type="pacs.008")
+        written = (Path(OUTBOX) / message.filename).read_text()
+        self.assertEqual(written, message.xml)
+        self.assertIn("<AppHdr", written)  # CBPR+ business application header around the Document
+        self.assertEqual(iso.detect(written).header["to_bic"], "NWBKGB2L")
         msg = iso.parse(written)
         t = msg.transactions[0]
         self.assertEqual((t.amount, t.debtor.account, t.creditor.agent_bic, t.end_to_end_id, t.uetr),
@@ -210,7 +222,7 @@ class PaymentsWorkflowTests(BankingTestCase):
         self.assertEqual(done.status, ApprovalRequest.Status.FAILED)
         self.assertEqual(payment.status, Payment.Status.FAILED)
         self.assertEqual(Transaction.objects.count(), 0)
-        self.assertFalse((Path(OUTBOX) / payment.outbox_filename).exists())
+        self.assertFalse(payment.messages.exists())
 
     def test_form_validation(self):
         self.login(self.officer)
@@ -227,10 +239,6 @@ class PaymentsWorkflowTests(BankingTestCase):
         self.assertEqual(Payment.objects.count(), 0)
 
     # -- incoming ------------------------------------------------------------
-    def upload(self, data, name="in.xml"):
-        self.login(self.officer)
-        return self.client.post(reverse("payments:import"), {"file": SimpleUploadedFile(name, data)})
-
     def test_incoming_import_credit_and_customer_history(self):
         res = self.upload(incoming_xml(account=self.acct.account_number))
         payment = Payment.objects.get(direction="in")
@@ -335,3 +343,116 @@ class PaymentsWorkflowTests(BankingTestCase):
         self.assertContains(res, payment.approval_reference)
         res = self.client.get(reverse("approvals:detail", kwargs={"reference": payment.approval_reference}))
         self.assertContains(res, reverse("payments:detail", kwargs={"reference": payment.reference}))
+
+
+def status_report_xml(payment, status, reason="", msg_id="NWBKGB2L-STS-1", sender="NWBKGB2L"):
+    rep = pacs002.StatusReport(message_id=msg_id, created_at="2026-12-09T08:00:00+00:00", items=[pacs002.TxStatus(
+        original_message_id=payment.message_id, original_message_type="pacs.008.001.08",
+        original_end_to_end_id=payment.end_to_end_id, original_uetr=payment.uetr, status=status, reason_code=reason,
+        instructing_agent_bic=sender, instructed_agent_bic="MAROBIBI")])
+    hdr = common.app_header(from_bic=sender, to_bic="MAROBIBI", biz_msg_id=msg_id, msg_def_id=pacs002.MSG_DEF,
+                            created_at="2026-12-09T08:00:00+00:00")
+    return common.envelope(pacs002.build_document(rep), hdr)
+
+
+@override_settings(BANK_BIC="MAROBIBI", SWIFT_OUTBOX_DIR=OUTBOX)
+class StatusReportTests(PaymentsBase):
+    """pacs.002 in both directions, SWIFT message register and refunds."""
+
+    def released(self):
+        payment = self.prepare()
+        self.approve(payment)
+        return payment
+
+    def test_transmit_through_message_marks_payment_sent(self):
+        payment = self.released()
+        message = payment.messages.get()
+        self.login(self.officer)
+        self.client.post(reverse("payments:message_transmitted", kwargs={"reference": message.reference}),
+                         {"swift_ack_ref": "SAA-0001"})
+        message.refresh_from_db()
+        payment.refresh_from_db()
+        self.assertEqual(message.status, SwiftMessage.Status.TRANSMITTED)
+        self.assertEqual((payment.status, payment.swift_ack_ref), (Payment.Status.TRANSMITTED, "SAA-0001"))
+        self.assertEqual(self.client.get(reverse("payments:outbox")).context["items"].count(), 0)
+
+    def test_accc_status_completes_outgoing_payment(self):
+        payment = self.released()
+        res = self.upload(status_report_xml(payment, "ACCC"), name="sts.xml")
+        message = SwiftMessage.objects.get(direction="in")
+        self.assertRedirects(res, reverse("payments:message", kwargs={"reference": message.reference}))
+        payment.refresh_from_db()
+        self.assertEqual((payment.status, payment.last_status_code), (Payment.Status.COMPLETED, "ACCC"))
+        self.assertEqual(message.payment, payment)
+        # the same file cannot be processed twice
+        res = self.upload(status_report_xml(payment, "ACCC"), name="sts.xml")
+        self.assertContains(res, "already")
+        self.assertEqual(SwiftMessage.objects.filter(direction="in").count(), 1)
+
+    def test_rejection_by_receiving_bank_then_refund(self):
+        payment = self.released()
+        self.upload(status_report_xml(payment, "RJCT", "AC04"))
+        payment.refresh_from_db()
+        self.assertEqual(payment.status, Payment.Status.REJECTED_REMOTE)
+        self.assertIn("Account closed", payment.last_status_reason)
+        self.client.post(reverse("payments:refund", kwargs={"reference": payment.reference}))
+        payment.refresh_from_db()
+        self.assertEqual(payment.status, Payment.Status.REFUND_PENDING)
+        self.acct.refresh_from_db()
+        self.assertEqual(self.acct.balance, Decimal("600.00"))  # nothing back before approval
+        self.approve(payment)
+        self.assertEqual(payment.status, Payment.Status.REFUNDED)
+        self.assertEqual(payment.messages.get(direction="in").status, SwiftMessage.Status.PROCESSED)
+        self.acct.refresh_from_db()
+        self.assertEqual(self.acct.balance, Decimal("1000.00"))
+        refund = Transaction.objects.get(transaction_type="payment_in")
+        lines = {(l.account.code, l.debit, l.credit)
+                 for l in Journal.objects.get(source_ref=refund.reference).lines.select_related("account")}
+        self.assertEqual(lines, {("1030", Decimal("400.00"), Decimal("0")), ("2010", Decimal("0"), Decimal("400.00"))})
+
+    def test_unmatched_status_report_needs_action(self):
+        payment = self.released()
+        payment.uetr, payment.reference = "00000000-0000-4000-8000-000000000000", "PAYNOTOURS0000"
+        payment.message_id = "NOT-OURS"
+        self.upload(status_report_xml(payment, "ACCC", msg_id="X-1"))
+        self.assertEqual(SwiftMessage.objects.get(direction="in").status, SwiftMessage.Status.NEEDS_ACTION)
+
+    def test_credit_queues_accc_status_report_to_sender(self):
+        self.upload(incoming_xml(account=self.acct.account_number))
+        payment = Payment.objects.get(direction="in")
+        self.client.post(reverse("payments:credit", kwargs={"reference": payment.reference}),
+                         {"account_number": self.acct.account_number, "confirm_name": "on"})
+        payment.refresh_from_db()
+        self.approve(payment)
+        self.assertEqual(payment.received_in.status, SwiftMessage.Status.PROCESSED)
+        out = payment.messages.get(direction="out")
+        self.assertEqual((out.msg_type, out.counterparty_bic), ("pacs.002", "DEUTDEFF"))
+        item = pacs002.parse(out.xml).items[0]
+        self.assertEqual((item.status, item.original_uetr, item.original_message_id),
+                         ("ACCC", payment.uetr, "DEUTDEFF20261208A1"))
+        self.assertTrue((Path(OUTBOX) / out.filename).exists())
+
+    def test_decline_sends_rjct_and_moves_no_money(self):
+        self.upload(incoming_xml(account="9999999999"))
+        payment = Payment.objects.get(direction="in")
+        self.client.post(reverse("payments:decline", kwargs={"reference": payment.reference}),
+                         {"reason_code": "AC01", "reason_text": "No such account"})
+        payment.refresh_from_db()
+        self.assertEqual(payment.status, Payment.Status.DECLINED)
+        item = pacs002.parse(payment.messages.get(direction="out").xml).items[0]
+        self.assertEqual((item.status, item.reason_code), ("RJCT", "AC01"))
+        self.assertEqual(payment.received_in.status, SwiftMessage.Status.PROCESSED)
+        self.assertEqual(Transaction.objects.count(), 0)
+
+    def test_translate_status_report_and_message_pages(self):
+        payment = self.released()
+        self.login(self.head_ops)
+        res = self.client.post(reverse("payments:translate"), {
+            "file": SimpleUploadedFile("s.xml", status_report_xml(payment, "RJCT", "RR04")), "as": "html"})
+        self.assertContains(res, "Regulatory reason")
+        message = payment.messages.get()
+        self.assertContains(self.client.get(reverse("payments:messages")), message.reference)
+        res = self.client.get(reverse("payments:message", kwargs={"reference": message.reference}))
+        self.assertContains(res, "pacs.008.001.08")
+        self.assertEqual(self.client.get(reverse("payments:message_xml", kwargs={"reference": message.reference}))
+                         .content.decode(), message.xml)

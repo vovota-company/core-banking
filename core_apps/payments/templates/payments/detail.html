@@ -17,6 +17,8 @@
   <dt>Approved by</dt><dd>{{ payment.approved_by.email|default:"—" }}{% if payment.approved_at %} · {{ payment.approved_at|date:"Y-m-d H:i" }}{% endif %}</dd>
   <dt>Customer transaction</dt><dd class="mono">{{ payment.transaction.reference|default:"—" }}</dd>
   {% if payment.direction == "out" %}<dt>Sent through SWIFT</dt><dd>{% if payment.transmitted_at %}{{ payment.transmitted_at|date:"Y-m-d H:i" }} by {{ payment.transmitted_by.email }} · ref {{ payment.swift_ack_ref }}{% else %}not yet{% endif %}</dd>{% endif %}
+  {% if payment.last_status_code %}<dt>Latest status from the other bank</dt><dd><span class="mono">{{ payment.last_status_code }}</span> {{ payment.last_status_reason }}</dd>{% endif %}
+  {% if received_in %}<dt>Arrived in</dt><dd><a class="mono" href="{% url 'payments:message' reference=received_in.reference %}">{{ received_in.reference }}</a></dd>{% endif %}
   <dt>XML SHA-256</dt><dd class="mono" style="word-break:break-all">{{ payment.xml_sha256 }}</dd>
 </dl></div>
 <div class="card"><h2>Next step</h2>
@@ -25,6 +27,14 @@
   <form method="post" action="{% url 'payments:credit' reference=payment.reference %}" data-once>{% csrf_token %}
   {% with form=credit_form %}{% include "portal/_form_fields.html" %}{% endwith %}
   <button class="btn" type="submit">{% icon "check" 16 %} Request credit approval</button></form>
+  {% if decline_form %}<details style="margin-top:14px"><summary>Decline this payment (send a pacs.002 rejection)</summary>
+  <form method="post" action="{% url 'payments:decline' reference=payment.reference %}" data-once style="margin-top:10px">{% csrf_token %}
+  {% with form=decline_form %}{% include "portal/_form_fields.html" %}{% endwith %}
+  <button class="btn danger" type="submit">{% icon "x" 16 %} Decline and notify the sending bank</button></form></details>{% endif %}
+{% elif can_refund %}
+  <p>The receiving bank rejected this payment ({{ payment.last_status_reason|default:payment.last_status_code }}). Give the money back to the customer: a Head of Operations approves the refund.</p>
+  <form method="post" action="{% url 'payments:refund' reference=payment.reference %}" data-once>{% csrf_token %}
+  <button class="btn" type="submit">{% icon "arrow-down" 16 %} Request refund to {{ payment.account.account_number }}</button></form>
 {% elif transmit_form %}
   <p>Download the XML (or take it from the SWIFT outbox folder), load it into the SWIFT interface, then record the reference it gives.</p>
   <form method="post" action="{% url 'payments:transmitted' reference=payment.reference %}" data-once>{% csrf_token %}
@@ -33,8 +43,11 @@
 {% elif payment.status == "pending_release" %}<div class="alert info">Waiting for a Head of Operations to release it. Nothing has been debited yet.</div>
 {% elif payment.status == "released" %}<div class="alert info">Released and debited. A Payments Officer loads the XML into the SWIFT interface and records it as sent.</div>
 {% elif payment.status == "pending_credit" %}<div class="alert info">Waiting for a Head of Operations to approve the credit.</div>
+{% elif payment.status == "refund_pending" %}<div class="alert info">Waiting for a Head of Operations to approve the refund.</div>
 {% else %}<p class="muted">No action needed.</p>{% endif %}
 </div></div>
+{% if swift_messages %}<div class="card"><h2>SWIFT messages for this payment</h2><table><tr><th>Message</th><th>Direction</th><th>Type</th><th>Bank</th><th>Status</th><th>Summary</th><th>Date</th></tr>
+{% for m in swift_messages %}<tr><td class="mono"><a href="{% url 'payments:message' reference=m.reference %}">{{ m.reference }}</a></td><td>{{ m.get_direction_display }}</td><td class="mono">{{ m.msg_type }}</td><td class="mono">{{ m.counterparty_bic }}</td><td><span class="pill {{ m.status }}">{{ m.get_status_display }}</span></td><td>{{ m.summary }}</td><td>{{ m.created_at|date:"Y-m-d H:i" }}</td></tr>{% endfor %}</table></div>{% endif %}
 <h2 style="margin-top:20px">Translation</h2>
 {% if error %}<div class="alert error">{{ error }}</div>{% endif %}
 {% include "payments/_sections.html" %}

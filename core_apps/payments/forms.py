@@ -124,3 +124,18 @@ class CreditForm(forms.Form):
 
 class TransmittedForm(forms.Form):
     swift_ack_ref = forms.CharField(max_length=60, label="SWIFT interface reference / ACK")
+
+
+class DeclineForm(forms.Form):
+    reason_code = forms.ChoiceField(label="Reason (ISO code)")
+    reason_text = forms.CharField(max_length=105, required=False, label="Details for the sending bank")
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        from .iso20022 import pacs002
+
+        codes = ["AC01", "AC03", "AC04", "AC06", "AG01", "AM09", "BE01", "CURR", "DUPL", "FRAD", "LEGL", "RR04", "NARR"]
+        self.fields["reason_code"].choices = [(c, f"{c} – {pacs002.REASONS[c]}") for c in codes]
+
+    def clean_reason_text(self):
+        return _swift_text(self.cleaned_data["reason_text"], "Details")

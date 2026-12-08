@@ -27,10 +27,15 @@ class Payment(TimeStampedModel):
         PENDING_RELEASE = "pending_release", "Waiting for release approval"
         RELEASED = "released", "Released: in SWIFT outbox"
         TRANSMITTED = "transmitted", "Sent through SWIFT"
+        COMPLETED = "completed", "Confirmed credited by the beneficiary bank"
+        REJECTED_REMOTE = "rejected_remote", "Rejected by the receiving bank"
+        REFUND_PENDING = "refund_pending", "Refund to customer waiting for approval"
+        REFUNDED = "refunded", "Refunded to the customer"
         # incoming
         RECEIVED = "received", "Received: not yet credited"
         PENDING_CREDIT = "pending_credit", "Waiting for credit approval"
         CREDITED = "credited", "Credited to customer"
+        DECLINED = "declined", "Declined: rejection (pacs.002) sent"
         # either
         REJECTED = "rejected", "Rejected by approver"
         FAILED = "failed", "Approved but could not be posted"
@@ -57,6 +62,9 @@ class Payment(TimeStampedModel):
     creditor_account = models.CharField(max_length=34, blank=True)
     creditor_agent_bic = models.CharField(max_length=11, blank=True)
     instructed_agent_bic = models.CharField(max_length=11, blank=True, help_text="Bank the message goes to")
+    instructing_agent_bic = models.CharField(max_length=11, blank=True, help_text="Bank that sent the message")
+    last_status_code = models.CharField(max_length=4, blank=True, help_text="Latest pacs.002 status, e.g. ACSP")
+    last_status_reason = models.CharField(max_length=140, blank=True)
     remittance_info = models.CharField(max_length=140, blank=True)
 
     # Our customer's side: debited account (outgoing) or credited account (incoming)
@@ -70,6 +78,8 @@ class Payment(TimeStampedModel):
     xml = models.TextField()
     xml_sha256 = models.CharField(max_length=64)
     source_filename = models.CharField(max_length=120, blank=True)
+    received_in = models.ForeignKey("payments.SwiftMessage", null=True, blank=True, on_delete=models.PROTECT,
+                                    related_name="received_payments", help_text="Incoming file it arrived in")
 
     approval_reference = models.CharField(max_length=15, blank=True)
     created_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="+")
@@ -102,3 +112,62 @@ class Payment(TimeStampedModel):
     @property
     def outbox_filename(self) -> str:
         return f"pacs008_{self.reference}.xml"
+
+    @property
+    def sender_bic(self) -> str:
+        """For an incoming payment: the bank to answer (status report, return)."""
+        return self.instructing_agent_bic or self.debtor_agent_bic
+
+
+def new_msg_ref() -> str:
+    return "MSG" + uuid.uuid4().hex[:12].upper()
+
+
+class SwiftMessage(TimeStampedModel):
+    """Every ISO 20022 file exchanged with SWIFT: what we queued for sending and what we received.
+
+    Outgoing files wait in the outbox until a Payments Officer loads them into the SWIFT interface and
+    records the reference it returns. An incoming file can be processed only once.
+    """
+
+    class Direction(models.TextChoices):
+        OUTGOING = "out", "Outgoing"
+        INCOMING = "in", "Incoming"
+
+    class Status(models.TextChoices):
+        QUEUED = "queued", "In outbox: to be sent"
+        TRANSMITTED = "transmitted", "Sent through SWIFT"
+        PROCESSED = "processed", "Processed"
+        NEEDS_ACTION = "needs_action", "Needs action"
+
+    reference = models.CharField(max_length=15, unique=True, default=new_msg_ref, editable=False)
+    direction = models.CharField(max_length=3, choices=Direction.choices, db_index=True)
+    msg_type = models.CharField(max_length=8, db_index=True, help_text="e.g. pacs.008")
+    msg_definition = models.CharField(max_length=20, help_text="e.g. pacs.008.001.08")
+    message_id = models.CharField(max_length=35)
+    counterparty_bic = models.CharField(max_length=11, blank=True)
+    status = models.CharField(max_length=12, choices=Status.choices, db_index=True)
+    summary = models.CharField(max_length=255, blank=True)
+    payment = models.ForeignKey(Payment, null=True, blank=True, on_delete=models.PROTECT, related_name="messages")
+    xml = models.TextField()
+    xml_sha256 = models.CharField(max_length=64)
+    source_filename = models.CharField(max_length=120, blank=True)
+    created_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="+")
+    transmitted_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.PROTECT,
+                                       related_name="+")
+    transmitted_at = models.DateTimeField(null=True, blank=True)
+    swift_ack_ref = models.CharField(max_length=60, blank=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+        constraints = [
+            models.UniqueConstraint(fields=["msg_type", "message_id", "counterparty_bic"],
+                                    condition=Q(direction="in"), name="swiftmessage_incoming_once"),
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.reference} {self.direction} {self.msg_type}"
+
+    @property
+    def filename(self) -> str:
+        return f"{self.msg_type.replace('.', '')}_{self.reference}.xml"
