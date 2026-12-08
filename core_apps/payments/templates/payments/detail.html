@@ -1,0 +1,42 @@
+{% extends "portal/base.html" %}{% load portal_tags %}
+{% block title %}{{ payment.reference }}{% endblock %}
+{% block content %}
+<div class="row" style="justify-content:space-between"><div>
+<h1>{{ payment.reference }} <span class="pill {{ payment.status }}">{{ payment.get_status_display }}</span></h1>
+<p class="sub">{{ payment.get_direction_display }} pacs.008 · {{ payment.amount|floatformat:2 }} {{ payment.currency }} · {% if payment.direction == "out" %}to {{ payment.creditor_name }}{% else %}from {{ payment.debtor_name }}{% endif %}</p></div>
+<div class="row"><a class="btn secondary" href="{% url 'payments:xml' reference=payment.reference %}">{% icon "download" 16 %} Download XML</a>
+<a class="btn secondary" href="{% url 'payments:pdf' reference=payment.reference %}">{% icon "file-text" 16 %} Download readable PDF</a></div></div>
+{% if payment.note %}<div class="alert info">{{ payment.note }}</div>{% endif %}
+<div class="grid">
+<div class="card"><h2>Processing</h2><dl class="kv">
+  <dt>Our customer account</dt><dd class="mono">{% if payment.account %}{{ payment.account.account_number }} · {{ payment.account.customer.full_name }} ({{ payment.account.currency }}){% else %}not matched{% endif %}</dd>
+  <dt>Prepared / imported by</dt><dd>{{ payment.created_by.email }} · {{ payment.created_at|date:"Y-m-d H:i" }}</dd>
+  {% if payment.customer_instruction_ref %}<dt>Signed instruction</dt><dd>{{ payment.customer_instruction_ref }}</dd>{% endif %}
+  {% if payment.source_filename %}<dt>File</dt><dd>{{ payment.source_filename }}</dd>{% endif %}
+  <dt>Approval</dt><dd>{% if payment.approval_reference %}<a class="mono" href="{% url 'approvals:detail' reference=payment.approval_reference %}">{{ payment.approval_reference }}</a>{% else %}—{% endif %}</dd>
+  <dt>Approved by</dt><dd>{{ payment.approved_by.email|default:"—" }}{% if payment.approved_at %} · {{ payment.approved_at|date:"Y-m-d H:i" }}{% endif %}</dd>
+  <dt>Customer transaction</dt><dd class="mono">{{ payment.transaction.reference|default:"—" }}</dd>
+  {% if payment.direction == "out" %}<dt>Sent through SWIFT</dt><dd>{% if payment.transmitted_at %}{{ payment.transmitted_at|date:"Y-m-d H:i" }} by {{ payment.transmitted_by.email }} · ref {{ payment.swift_ack_ref }}{% else %}not yet{% endif %}</dd>{% endif %}
+  <dt>XML SHA-256</dt><dd class="mono" style="word-break:break-all">{{ payment.xml_sha256 }}</dd>
+</dl></div>
+<div class="card"><h2>Next step</h2>
+{% if credit_form %}
+  <p>Check the beneficiary in the message against our account holder, then request the credit. A Head of Operations approves it before money reaches the account.</p>
+  <form method="post" action="{% url 'payments:credit' reference=payment.reference %}" data-once>{% csrf_token %}
+  {% with form=credit_form %}{% include "portal/_form_fields.html" %}{% endwith %}
+  <button class="btn" type="submit">{% icon "check" 16 %} Request credit approval</button></form>
+{% elif transmit_form %}
+  <p>Download the XML (or take it from the SWIFT outbox folder), load it into the SWIFT interface, then record the reference it gives.</p>
+  <form method="post" action="{% url 'payments:transmitted' reference=payment.reference %}" data-once>{% csrf_token %}
+  {% with form=transmit_form %}{% include "portal/_form_fields.html" %}{% endwith %}
+  <button class="btn" type="submit">{% icon "check" 16 %} Record as sent</button></form>
+{% elif payment.status == "pending_release" %}<div class="alert info">Waiting for a Head of Operations to release it. Nothing has been debited yet.</div>
+{% elif payment.status == "released" %}<div class="alert info">Released and debited. A Payments Officer loads the XML into the SWIFT interface and records it as sent.</div>
+{% elif payment.status == "pending_credit" %}<div class="alert info">Waiting for a Head of Operations to approve the credit.</div>
+{% else %}<p class="muted">No action needed.</p>{% endif %}
+</div></div>
+<h2 style="margin-top:20px">Translation</h2>
+{% if error %}<div class="alert error">{{ error }}</div>{% endif %}
+{% include "payments/_sections.html" %}
+<details class="card"><summary>Original XML</summary><pre style="white-space:pre-wrap;font-size:12px">{{ payment.xml }}</pre></details>
+{% endblock %}

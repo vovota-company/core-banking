@@ -1,0 +1,337 @@
+import tempfile
+from datetime import date
+from decimal import Decimal
+from pathlib import Path
+
+from django.core.files.uploadedfile import SimpleUploadedFile
+from django.test import override_settings
+from django.urls import reverse
+
+from core_apps.approvals import services as approvals
+from core_apps.approvals.models import ApprovalRequest
+from core_apps.common.testing import TEST_PASSWORD, BankingTestCase, open_account, staff_user
+from core_apps.ledger.models import Journal
+from core_apps.portal.models import AuditEvent
+from core_apps.transactions.models import Transaction
+from core_apps.users.models import Branch
+
+from . import iso20022 as iso
+from .models import Payment
+
+OUTBOX = tempfile.mkdtemp(prefix="marov-swift-outbox-")
+
+
+def incoming_xml(*, account="1234567890", amount="250.00", ccy="USD", bic="MAROBIBI", e2e="INV-2026-77",
+                 uetr="8a562c67-ca16-48ba-b074-65581be6f001", msg_id="DEUTDEFF20261208A1", nb="1", wrap=False):
+    doc = f"""<Document xmlns="urn:iso:std:iso:20022:tech:xsd:pacs.008.001.08">
+ <FIToFICstmrCdtTrf>
+  <GrpHdr><MsgId>{msg_id}</MsgId><CreDtTm>2026-12-08T09:30:00+00:00</CreDtTm><NbOfTxs>{nb}</NbOfTxs>
+   <SttlmInf><SttlmMtd>INDA</SttlmMtd></SttlmInf></GrpHdr>
+  <CdtTrfTxInf>
+   <PmtId><InstrId>DE-1</InstrId><EndToEndId>{e2e}</EndToEndId><UETR>{uetr}</UETR></PmtId>
+   <IntrBkSttlmAmt Ccy="{ccy}">{amount}</IntrBkSttlmAmt><IntrBkSttlmDt>2026-12-08</IntrBkSttlmDt>
+   <InstdAmt Ccy="{ccy}">{amount}</InstdAmt><ChrgBr>SHAR</ChrgBr>
+   <InstgAgt><FinInstnId><BICFI>DEUTDEFF</BICFI></FinInstnId></InstgAgt>
+   <InstdAgt><FinInstnId><BICFI>{bic}</BICFI></FinInstnId></InstdAgt>
+   <Dbtr><Nm>Hans Muller GmbH</Nm><PstlAdr><Ctry>DE</Ctry><AdrLine>Hauptstrasse 1</AdrLine></PstlAdr></Dbtr>
+   <DbtrAcct><Id><IBAN>DE89370400440532013000</IBAN></Id></DbtrAcct>
+   <DbtrAgt><FinInstnId><BICFI>DEUTDEFF</BICFI></FinInstnId></DbtrAgt>
+   <CdtrAgt><FinInstnId><BICFI>{bic}</BICFI></FinInstnId></CdtrAgt>
+   <Cdtr><Nm>Cathy Customer</Nm></Cdtr>
+   <CdtrAcct><Id><Othr><Id>{account}</Id></Othr></Id></CdtrAcct>
+   <RmtInf><Ustrd>Invoice 77</Ustrd></RmtInf>
+  </CdtTrfTxInf>
+ </FIToFICstmrCdtTrf>
+</Document>"""
+    if wrap:
+        doc = ('<Envelope><AppHdr xmlns="urn:iso:std:iso:20022:tech:xsd:head.001.001.02"><MsgDefIdr>pacs.008.001.08'
+               '</MsgDefIdr></AppHdr>' + doc + "</Envelope>")
+    return ('<?xml version="1.0" encoding="UTF-8"?>\n' + doc).encode()
+
+
+class Iso20022Tests(BankingTestCase):
+    def test_build_then_parse_round_trip(self):
+        tx = iso.CreditTransfer(
+            instruction_id="PAY1", end_to_end_id="E2E", uetr="11111111-2222-4333-8444-555555555555",
+            amount=Decimal("1234.50"), currency="USD", settlement_date=date(2026, 12, 9), charge_bearer="DEBT",
+            instructing_agent_bic="MAROBIBI", instructed_agent_bic="CITIUS33",
+            debtor=iso.Party(name="Cathy Customer", country="BI", account="1234567890", agent_bic="MAROBIBI"),
+            creditor=iso.Party(name="ACME Ltd", country="GB", account="GB82WEST12345698765432", account_is_iban=True,
+                               agent_bic="NWBKGB2L", address_lines=["1 High Street"]),
+            remittance_info="Invoice 9")
+        xml = iso.build(iso.Pacs008(message_id="M1", created_at="2026-12-09T10:00:00+00:00", transactions=[tx]))
+        self.assertIn(b'xmlns="urn:iso:std:iso:20022:tech:xsd:pacs.008.001.08"', xml)
+        self.assertIn(b'<IntrBkSttlmAmt Ccy="USD">1234.50</IntrBkSttlmAmt>', xml)
+        back = iso.parse(xml)
+        self.assertEqual(back.message_id, "M1")
+        self.assertEqual(back.settlement_method, "INDA")
+        t = back.transactions[0]
+        self.assertEqual((t.amount, t.currency, t.charge_bearer), (Decimal("1234.50"), "USD", "DEBT"))
+        self.assertEqual(t.creditor.account, "GB82WEST12345698765432")
+        self.assertTrue(t.creditor.account_is_iban)
+        self.assertEqual((t.debtor.agent_bic, t.creditor.agent_bic, t.instructed_agent_bic),
+                         ("MAROBIBI", "NWBKGB2L", "CITIUS33"))
+
+    def test_translate_explains_fields(self):
+        sections = iso.translate(iso.parse(incoming_xml()))
+        flat = {label: (value, why) for s in sections for label, value, why in s["rows"]}
+        self.assertEqual(flat["Amount to settle"][0], "250.00 USD")
+        self.assertEqual(flat["Payer name"][0], "Hans Muller GmbH")
+        self.assertEqual(flat["Beneficiary account"][0], "1234567890")
+        self.assertIn("Shared", flat["Charges"][1])
+        self.assertIn("gpi", flat["UETR"][1])
+
+    def test_parse_inside_envelope_with_app_header(self):
+        self.assertEqual(iso.parse(incoming_xml(wrap=True)).message_id, "DEUTDEFF20261208A1")
+
+    def test_refuses_dtd_and_entities(self):
+        evil = b'<?xml version="1.0"?><!DOCTYPE d [<!ENTITY x SYSTEM "file:///etc/passwd">]><d>&x;</d>'
+        with self.assertRaisesMessage(iso.Pacs008Error, "DTD"):
+            iso.parse(evil)
+
+    def test_refuses_other_messages_and_bad_counts(self):
+        with self.assertRaisesMessage(iso.Pacs008Error, "not a pacs.008"):
+            iso.parse(b'<Document xmlns="urn:iso:std:iso:20022:tech:xsd:pacs.002.001.10"><FIToFIPmtStsRpt/></Document>')
+        with self.assertRaisesMessage(iso.Pacs008Error, "not well-formed"):
+            iso.parse(b"<Document>")
+        with self.assertRaisesMessage(iso.Pacs008Error, "announces 2"):
+            iso.parse(incoming_xml(nb="2"))
+        with self.assertRaisesMessage(iso.Pacs008Error, "valid amount"):
+            iso.parse(incoming_xml(amount="12,5"))
+
+    def test_iban_and_bic_checks(self):
+        self.assertTrue(iso.is_iban("GB82 WEST 1234 5698 7654 32"))
+        self.assertFalse(iso.is_iban("GB83WEST12345698765432"))
+        self.assertTrue(iso.is_bic("DEUTDEFF500"))
+        self.assertFalse(iso.is_bic("DEUT1EFF"))
+
+
+@override_settings(BANK_BIC="MAROBIBI", SWIFT_OUTBOX_DIR=OUTBOX)
+class PaymentsWorkflowTests(BankingTestCase):
+    def setUp(self):
+        super().setUp()
+        self.ho = Branch.objects.create(code="HO", name="Head office", is_head_office=True)
+        self.officer = staff_user("payments_officer", branch=self.ho)
+        self.officer2 = staff_user("payments_officer", email="po2@bank.test", branch=self.ho)
+        self.head_ops = staff_user("head_operations", branch=self.ho)
+        self.customer = self.make_user("cust@example.com", first_name="Cathy", last_name="Customer")
+        self.acct = open_account(self.customer, balance=Decimal("1000.00"))
+
+    def login(self, user):
+        self.client.force_authenticate(user=None)
+        self.assertTrue(self.client.login(email=user.email, password=TEST_PASSWORD))
+
+    def outgoing_data(self, **overrides):
+        data = {"account_number": self.acct.account_number, "amount": "400.00", "creditor_name": "ACME Ltd",
+                "creditor_account": "GB82 WEST 1234 5698 7654 32", "creditor_bic": "NWBKGB2L",
+                "creditor_country": "GB", "creditor_address": "1 High Street\nLondon", "correspondent_bic": "",
+                "charge_bearer": "SHAR", "remittance_info": "Invoice 9", "end_to_end_id": "CUST-REF-9",
+                "purpose": "SUPP", "customer_instruction_ref": "PO-2026-001", "confirm_identity": "on"}
+        data.update(overrides)
+        return data
+
+    def prepare(self, **overrides):
+        self.login(self.officer)
+        res = self.client.post(reverse("payments:new"), self.outgoing_data(**overrides))
+        payment = Payment.objects.get(direction="out")
+        self.assertRedirects(res, reverse("payments:detail", kwargs={"reference": payment.reference}))
+        return payment
+
+    def approve(self, payment, user=None):
+        req = ApprovalRequest.objects.get(reference=payment.approval_reference)
+        with self.captureOnCommitCallbacks(execute=True):
+            done = approvals.decide(req.pk, user or self.head_ops, approve=True)
+        payment.refresh_from_db()
+        return done
+
+    # -- outgoing ------------------------------------------------------------
+    def test_outgoing_needs_release_before_any_money_moves(self):
+        payment = self.prepare()
+        self.assertEqual(payment.status, Payment.Status.PENDING_RELEASE)
+        self.assertEqual(payment.creditor_account, "GB82WEST12345698765432")
+        self.acct.refresh_from_db()
+        self.assertEqual(self.acct.balance, Decimal("1000.00"))
+        self.assertEqual(Transaction.objects.count(), 0)
+        self.assertFalse((Path(OUTBOX) / payment.outbox_filename).exists())
+        # the officer can neither approve their own payment, nor approve at all
+        req = ApprovalRequest.objects.get(reference=payment.approval_reference)
+        with self.assertRaises(approvals.ApprovalError):
+            approvals.decide(req.pk, self.officer, approve=True)
+        with self.assertRaises(approvals.ApprovalError):
+            approvals.decide(req.pk, self.officer2, approve=True)
+
+    def test_release_debits_posts_ledger_and_writes_outbox(self):
+        payment = self.prepare()
+        done = self.approve(payment)
+        self.assertEqual(done.status, ApprovalRequest.Status.APPROVED)
+        self.assertEqual(payment.status, Payment.Status.RELEASED)
+        self.acct.refresh_from_db()
+        self.assertEqual(self.acct.balance, Decimal("600.00"))
+        txn = payment.transaction
+        self.assertEqual((txn.transaction_type, txn.channel, txn.created_by), ("payment_out", "swift", self.officer))
+        journal = Journal.objects.get(source_ref=txn.reference)
+        self.assertEqual(journal.approved_by, self.head_ops)
+        lines = {(l.account.code, l.debit, l.credit) for l in journal.lines.select_related("account")}
+        self.assertEqual(lines, {("2010", Decimal("400.00"), Decimal("0")), ("1030", Decimal("0"), Decimal("400.00"))})
+        written = (Path(OUTBOX) / payment.outbox_filename).read_text()
+        self.assertEqual(written, payment.xml)
+        msg = iso.parse(written)
+        t = msg.transactions[0]
+        self.assertEqual((t.amount, t.debtor.account, t.creditor.agent_bic, t.end_to_end_id, t.uetr),
+                         (Decimal("400.00"), self.acct.account_number, "NWBKGB2L", "CUST-REF-9", payment.uetr))
+        self.assertTrue(AuditEvent.objects.filter(action="payment_released", reference=payment.reference).exists())
+        # the officer records the hand-over to SWIFT
+        self.login(self.officer)
+        self.client.post(reverse("payments:transmitted", kwargs={"reference": payment.reference}),
+                         {"swift_ack_ref": "ACK-123"})
+        payment.refresh_from_db()
+        self.assertEqual((payment.status, payment.swift_ack_ref), (Payment.Status.TRANSMITTED, "ACK-123"))
+
+    def test_correspondent_becomes_instructed_agent(self):
+        payment = self.prepare(correspondent_bic="CITIUS33")
+        t = iso.parse(payment.xml).transactions[0]
+        self.assertEqual((t.instructed_agent_bic, t.creditor.agent_bic), ("CITIUS33", "NWBKGB2L"))
+
+    def test_rejected_release_moves_nothing(self):
+        payment = self.prepare()
+        req = ApprovalRequest.objects.get(reference=payment.approval_reference)
+        approvals.decide(req.pk, self.head_ops, approve=False, comment="Beneficiary not verified")
+        payment.refresh_from_db()
+        self.assertEqual(payment.status, Payment.Status.REJECTED)
+        self.assertIn("Beneficiary not verified", payment.note)
+        self.acct.refresh_from_db()
+        self.assertEqual(self.acct.balance, Decimal("1000.00"))
+
+    def test_release_fails_cleanly_when_funds_left_meanwhile(self):
+        payment = self.prepare()
+        self.acct.balance = Decimal("10.00")
+        self.acct.save()
+        done = self.approve(payment)
+        self.assertEqual(done.status, ApprovalRequest.Status.FAILED)
+        self.assertEqual(payment.status, Payment.Status.FAILED)
+        self.assertEqual(Transaction.objects.count(), 0)
+        self.assertFalse((Path(OUTBOX) / payment.outbox_filename).exists())
+
+    def test_form_validation(self):
+        self.login(self.officer)
+        res = self.client.post(reverse("payments:new"), self.outgoing_data(
+            creditor_account="GB83WEST12345698765432", creditor_bic="BAD", creditor_name="Zoë <script>",
+            amount="5000.00"))
+        self.assertEqual(res.status_code, 200)
+        errors = res.context["form"].errors
+        self.assertIn("creditor_account", errors)
+        self.assertIn("creditor_bic", errors)
+        self.assertIn("creditor_name", errors)
+        res = self.client.post(reverse("payments:new"), self.outgoing_data(amount="5000.00"))
+        self.assertContains(res, "Insufficient funds")
+        self.assertEqual(Payment.objects.count(), 0)
+
+    # -- incoming ------------------------------------------------------------
+    def upload(self, data, name="in.xml"):
+        self.login(self.officer)
+        return self.client.post(reverse("payments:import"), {"file": SimpleUploadedFile(name, data)})
+
+    def test_incoming_import_credit_and_customer_history(self):
+        res = self.upload(incoming_xml(account=self.acct.account_number))
+        payment = Payment.objects.get(direction="in")
+        self.assertRedirects(res, reverse("payments:detail", kwargs={"reference": payment.reference}))
+        self.assertEqual((payment.status, payment.account), (Payment.Status.RECEIVED, self.acct))
+        self.acct.refresh_from_db()
+        self.assertEqual(self.acct.balance, Decimal("1000.00"))  # nothing credited on import
+        # importing the same file again is refused, so it can never be credited twice
+        self.upload(incoming_xml(account=self.acct.account_number))
+        self.assertEqual(Payment.objects.filter(direction="in").count(), 1)
+
+        self.client.post(reverse("payments:credit", kwargs={"reference": payment.reference}),
+                         {"account_number": self.acct.account_number, "confirm_name": "on"})
+        payment.refresh_from_db()
+        self.assertEqual(payment.status, Payment.Status.PENDING_CREDIT)
+        self.approve(payment)
+        self.assertEqual(payment.status, Payment.Status.CREDITED)
+        self.acct.refresh_from_db()
+        self.assertEqual(self.acct.balance, Decimal("1250.00"))
+        lines = {(l.account.code, l.debit, l.credit)
+                 for l in Journal.objects.get(source_ref=payment.transaction.reference).lines.select_related("account")}
+        self.assertEqual(lines, {("1030", Decimal("250.00"), Decimal("0")), ("2010", Decimal("0"), Decimal("250.00"))})
+
+        # the customer sees it in mobile banking as a credit from the bank's payments department
+        self.client.logout()
+        self.login_as(self.customer)
+        row = self.client.get(reverse("transaction-list")).data["results"][0]
+        self.assertEqual((row["transaction_type"], row["direction"]), ("payment_in", "credit"))
+        self.assertEqual(row["performed_by"], "Bank payments department (SWIFT)")
+        self.assertIn("Hans Muller GmbH", row["description"])
+
+    def test_iban_of_our_account_is_matched(self):
+        self.upload(incoming_xml(account=f"BI42000010000{self.acct.account_number}"))
+        self.assertEqual(Payment.objects.get().account, self.acct)
+
+    def test_unmatched_incoming_waits_for_officer(self):
+        self.upload(incoming_xml(account="9999999999"))
+        payment = Payment.objects.get()
+        self.assertIsNone(payment.account)
+        self.assertIn("No account of ours", payment.note)
+
+    def test_import_refuses_payment_for_another_bank(self):
+        res = self.upload(incoming_xml(bic="NWBKGB2L"))
+        self.assertContains(res, "not for us")
+        self.assertEqual(Payment.objects.count(), 0)
+        self.assertTrue(AuditEvent.objects.filter(action="payment_import_refused").exists())
+
+    def test_credit_refused_for_currency_mismatch(self):
+        self.upload(incoming_xml(account=self.acct.account_number, ccy="EUR"))
+        payment = Payment.objects.get()
+        self.client.post(reverse("payments:credit", kwargs={"reference": payment.reference}),
+                         {"account_number": self.acct.account_number, "confirm_name": "on"})
+        payment.refresh_from_db()
+        self.assertEqual(payment.status, Payment.Status.RECEIVED)
+        self.assertFalse(ApprovalRequest.objects.exists())
+
+    # -- translate & download ---------------------------------------------------
+    def test_translate_upload_stores_nothing(self):
+        self.login(self.head_ops)
+        res = self.client.post(reverse("payments:translate"),
+                               {"file": SimpleUploadedFile("x.xml", incoming_xml()), "as": "html"})
+        self.assertContains(res, "Hans Muller GmbH")
+        self.assertContains(res, "Shared")
+        self.assertEqual(Payment.objects.count(), 0)
+        res = self.client.post(reverse("payments:translate"),
+                               {"file": SimpleUploadedFile("x.xml", incoming_xml()), "as": "pdf"})
+        self.assertEqual(res["Content-Type"], "application/pdf")
+        self.assertTrue(AuditEvent.objects.filter(action="payment_translated").exists())
+
+    def test_downloads_are_audited(self):
+        payment = self.prepare()
+        auditor = staff_user("internal_auditor", branch=self.ho)
+        self.login(auditor)
+        res = self.client.get(reverse("payments:xml", kwargs={"reference": payment.reference}))
+        self.assertEqual(res.content.decode(), payment.xml)
+        res = self.client.get(reverse("payments:pdf", kwargs={"reference": payment.reference}))
+        self.assertEqual(res["Content-Type"], "application/pdf")
+        self.assertEqual(AuditEvent.objects.filter(action="payment_downloaded", actor=auditor).count(), 2)
+
+    # -- roles -------------------------------------------------------------------
+    def test_role_boundaries(self):
+        teller = staff_user("teller", branch=self.ho)
+        auditor = staff_user("internal_auditor", branch=self.ho)
+        compliance = staff_user("compliance_officer", branch=self.ho)
+        cases = [
+            (teller, "payments:list", 403), (teller, "payments:translate", 403),
+            (auditor, "payments:list", 200), (auditor, "payments:translate", 200), (auditor, "payments:new", 403),
+            (compliance, "payments:list", 200), (compliance, "payments:import", 403),
+            (self.head_ops, "payments:new", 403), (self.head_ops, "payments:import", 403),
+            (self.head_ops, "payments:outbox", 200),
+            (self.officer, "payments:new", 200), (self.officer, "payments:import", 200),
+            (self.officer, "payments:outbox", 200),
+        ]
+        for user, name, expected in cases:
+            self.login(user)
+            self.assertEqual(self.client.get(reverse(name)).status_code, expected, (user.role, name))
+
+    def test_head_of_operations_sees_payment_in_approval_inbox(self):
+        payment = self.prepare()
+        self.login(self.head_ops)
+        res = self.client.get(reverse("approvals:inbox"))
+        self.assertContains(res, payment.approval_reference)
+        res = self.client.get(reverse("approvals:detail", kwargs={"reference": payment.approval_reference}))
+        self.assertContains(res, reverse("payments:detail", kwargs={"reference": payment.reference}))

@@ -1,0 +1,8 @@
+{% extends "portal/base.html" %}{% load portal_tags %}
+{% block title %}Import incoming pacs.008{% endblock %}
+{% block content %}
+<h1>Import incoming pacs.008</h1>
+<p class="sub">Upload the XML received through SWIFT. Each payment in it is stored and matched to our account; no money moves until you request the credit and a Head of Operations approves it. The same payment cannot be imported twice.</p>
+<div class="card" style="max-width:640px"><form method="post" enctype="multipart/form-data" data-once>{% csrf_token %}{% include "portal/_form_fields.html" %}
+<button class="btn" type="submit">{% icon "arrow-down" 16 %} Import</button></form></div>
+{% endblock %}

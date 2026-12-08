@@ -1,0 +1,3 @@
+{% for s in sections %}<div class="card"><h2>{{ s.title }}</h2><table>
+{% for label, value, explain in s.rows %}<tr><th style="width:28%">{{ label }}</th><td class="{% if 'BIC' in label or 'ID' in label or label == 'UETR' %}mono{% endif %}">{{ value }}</td><td class="muted">{{ explain }}</td></tr>{% endfor %}
+</table></div>{% endfor %}

@@ -1,0 +1,8 @@
+{% extends "portal/base.html" %}{% load portal_tags %}
+{% block title %}New outgoing payment{% endblock %}
+{% block content %}
+<h1>New outgoing SWIFT payment</h1>
+<p class="sub">Prepare a pacs.008 from the customer's signed payment order. Nothing is debited and nothing is sent until a Head of Operations releases it. On release the customer is debited, the ledger is posted and the message goes to the SWIFT outbox.</p>
+<div class="card" style="max-width:760px"><form method="post" data-once>{% csrf_token %}{% include "portal/_form_fields.html" %}
+<button class="btn" type="submit">{% icon "arrow-up" 16 %} Submit for release approval</button></form></div>
+{% endblock %}

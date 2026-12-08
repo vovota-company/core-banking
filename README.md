@@ -29,7 +29,7 @@ python manage.py runserver
   `customer1@marov.test` / `customer2@marov.test`, same password.
 * Real installation: skip `seed_demo`; create the first administrator with
   `python manage.py create_staff you@bank.bi --role system_admin --branch HO`, then add staff from **Administration → Staff users**.
-* Tests: `python manage.py test core_apps` (106 tests).
+* Tests: `python manage.py test core_apps` (127 tests).
 
 ## How security works
 
@@ -83,20 +83,37 @@ have no pictures: upload them through *Resubmit* before opening new accounts for
 | Teller | accounts.view, customers.view, teller.cash, teller.session, teller.transfer |
 | Customer Service Officer | accounts.link_mobile, accounts.open_request, accounts.restrict_request, accounts.view, customers.capture, customers.view, kyc.documents |
 | KYC Analyst | customers.view, kyc.documents, kyc.review |
-| Compliance Officer | aml.investigate, aml.view, customers.view, kyc.approve, kyc.documents |
-| MLRO | aml.decide, aml.investigate, aml.view, customers.view, kyc.approve, kyc.documents |
+| Compliance Officer | aml.investigate, aml.view, customers.view, kyc.approve, kyc.documents, payments.view |
+| MLRO | aml.decide, aml.investigate, aml.view, customers.view, kyc.approve, kyc.documents, payments.view |
 | Branch Manager | accounts.approve, accounts.link_mobile, accounts.restrict_request, accounts.view, customers.view, kyc.documents, reports.operational, teller.approve, teller.journal_all, teller.tills_review |
-| Head of Operations | accounts.approve, accounts.view, approvals.any_branch, customers.view, gl.view, reports.operational, teller.approve, teller.journal_all, teller.tills_review |
-| Payments Officer | accounts.view, customers.view |
+| Head of Operations | accounts.approve, accounts.view, approvals.any_branch, customers.view, gl.view, payments.approve, payments.view, reports.operational, teller.approve, teller.journal_all, teller.tills_review |
+| Payments Officer | accounts.view, customers.view, payments.initiate, payments.receive, payments.view |
 | Treasury Dealer | accounts.view |
 | Credit Officer | accounts.view, customers.view |
 | Finance Officer | gl.journal_create, gl.view, reports.operational |
 | Chief Financial Officer | approvals.any_branch, gl.journal_approve, gl.view, reports.operational |
 | Risk Officer | gl.view, reports.operational, security.matrix |
-| Internal Auditor | accounts.view, aml.view, audit.export, audit.view, customers.view, gl.view, kyc.documents, reports.operational, security.matrix, teller.journal_all |
+| Internal Auditor | accounts.view, aml.view, audit.export, audit.view, customers.view, gl.view, kyc.documents, payments.view, reports.operational, security.matrix, teller.journal_all |
 | Chief Executive Officer | gl.view, reports.operational, security.matrix |
 | System Administrator | security.matrix, users.manage |
 | Security Administrator / CISO | audit.export, audit.view, security.matrix |
+
+## SWIFT payments (ISO 20022 pacs.008)
+
+Staff portal → **Payments**. pacs.008 is the message one bank sends another to pay a customer.
+
+| Step | Who (permission) | What happens |
+|---|---|---|
+| Translate and download | Payments Officer, Head of Operations, Compliance Officer, MLRO, Internal Auditor (`payments.view`) | Any stored payment, or any uploaded pacs.008 file (**Translate a message**, nothing stored), shown field by field in plain language; download the original XML or a readable PDF. Every view and download is audited. |
+| Prepare an outgoing payment | Payments Officer (`payments.initiate`) | From the customer's signed payment order: debit account, beneficiary, IBAN/account, BIC, charges. Builds the pacs.008.001.08 draft. **No money moves.** |
+| Release it (send money out) | Head of Operations (`payments.approve`), never the person who prepared it | Customer debited, ledger Dr 2010 customer deposits / Cr 1030 nostro, final XML written to the SWIFT outbox (`SWIFT_OUTBOX_DIR`). |
+| Transmit | Payments Officer (`payments.initiate`) | Loads the outbox file into the bank's SWIFT interface and records the SWIFT reference. There is no live SWIFT connection in this system. |
+| Import an incoming payment | Payments Officer (`payments.receive`) | Upload the pacs.008 received through SWIFT. Refused if it is not addressed to our BIC (`BANK_BIC`); a payment can never be imported twice. The beneficiary account is matched by account number or IBAN. **No money moves.** |
+| Credit the customer | Payments Officer requests (`payments.receive`), Head of Operations approves (`payments.approve`) | Customer credited, ledger Dr 1030 nostro / Cr 2010 customer deposits. |
+
+Released and credited payments appear in the customer's mobile history and statements as *Outgoing/Incoming payment (SWIFT)*,
+`"performed_by": "Bank payments department (SWIFT)"`, and on the teller's account view. Uploaded XML is parsed with DTDs and
+entities refused. Set `BANK_BIC` (placeholder `MAROBIBI`) and `BANK_NAME` in the environment before real use.
 
 ## FRS coverage (Marov Bank Functional Requirements Specification)
 
@@ -109,9 +126,10 @@ have no pictures: upload them through *Resubmit* before opening new accounts for
 | Teller, tills, vault (8) | Built for tills and cash operations (open/close, counted vs expected, variance). Vault and inter-till transfers not built |
 | General ledger (12) | Built – chart of accounts, journals, manual journal with approval, reversal, trial balance |
 | Audit (17) | Built – hash chain, verify, export |
+| Payments / ISO 20022 | Built for SWIFT pacs.008: outgoing (maker/checker release, outbox file), incoming (import, credit with approval), plain-language translation. No live SWIFT link, no pacs.002/004/009, camt or clearing |
 | Mobile banking | Built – banker-linked accounts, full history incl. teller operations, transfers, cards. No cash in or out |
 
-**Not built** (outside this delivery): payments / ISO 20022 and clearing, lending and credit workflows, treasury and FX,
+**Not built** (outside this delivery): payment status reports, returns and cover messages (pacs.002/004/009), camt statements, local clearing, a live SWIFT connection, lending and credit workflows, treasury and FX,
 bank reconciliation and EOD batch, corporate accounts and mandates, MFA for staff, risk register, regulatory reporting
 packs, vault management. Treat this as a secure base to extend, not a complete bank.
 

@@ -1,0 +1,11 @@
+{% extends "portal/base.html" %}{% load portal_tags %}
+{% block title %}Translate a pacs.008{% endblock %}
+{% block content %}
+<h1>Translate a pacs.008 message</h1>
+<p class="sub">Read any ISO 20022 pacs.008 file in plain language. The file is not stored and no money moves.</p>
+<div class="card" style="max-width:640px"><form method="post" enctype="multipart/form-data">{% csrf_token %}{% include "portal/_form_fields.html" %}
+<div class="row"><button class="btn" type="submit" name="as" value="html">{% icon "eye" 16 %} Translate</button>
+<button class="btn secondary" type="submit" name="as" value="pdf">{% icon "download" 16 %} Translate to PDF</button></div></form></div>
+{% if error %}<div class="alert error">{{ error }}</div>{% endif %}
+{% if sections %}{% include "payments/_sections.html" %}{% endif %}
+{% endblock %}

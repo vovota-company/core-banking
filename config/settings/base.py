@@ -50,6 +50,7 @@ LOCAL_APPS = [
     "core_apps.customers",
     "core_apps.aml",
     "core_apps.ledger",
+    "core_apps.payments",
 ]
 INSTALLED_APPS = DJANGO_APPS + THIRD_PARTY_APPS + LOCAL_APPS
 
@@ -204,6 +205,14 @@ TELLER_WITHDRAWAL_APPROVAL_THRESHOLD = Decimal("3000.00")   # cash withdrawals a
 TELLER_TRANSFER_APPROVAL_THRESHOLD = Decimal("5000.00")     # counter transfers at/above need a supervisor
 KYC_REVIEW_YEARS = {"low": 3, "medium": 2, "high": 1}
 VELOCITY_MAX_PER_MINUTE = 10                        # flagged for review
+
+# ISO 20022 payments (pacs.008 over SWIFT). There is no live SWIFT connection: released messages are written
+# to the outbox folder, from where the payments team loads them into the bank's SWIFT interface.
+BANK_NAME = os.getenv("BANK_NAME", "Marov Bank")
+BANK_BIC = os.getenv("BANK_BIC", "MAROBIBI").strip().upper()   # placeholder: set the BIC SWIFT assigned to the bank
+BANK_COUNTRY = os.getenv("BANK_COUNTRY", "BI").strip().upper()
+SWIFT_OUTBOX_DIR = Path(os.getenv("SWIFT_OUTBOX_DIR", str(BASE_DIR / "var" / "swift_outbox")))
+PACS008_UPLOAD_MAX_BYTES = 1024 * 1024
 
 LOGGING = {
     "version": 1,

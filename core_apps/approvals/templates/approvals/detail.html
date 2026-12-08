@@ -10,7 +10,8 @@
   <dt>Requested by</dt><dd>{{ req.maker.full_name|default:req.maker.email }} ({{ req.maker.get_role_display }})</dd>
   <dt>Branch</dt><dd>{{ req.branch.name|default:"—" }}</dd>
   <dt>Submitted</dt><dd>{{ req.created_at|date:"Y-m-d H:i:s" }} UTC</dd>
-  {% for k, v in req.payload.items %}{% if k != "lines" %}<dt>{{ k|title }}</dt><dd>{{ v }}</dd>{% endif %}{% endfor %}
+  {% if req.payload.payment %}<dt>Payment message</dt><dd><a class="mono" href="{% url 'payments:detail' reference=req.payload.payment %}">{{ req.payload.payment }}</a> · read the translated pacs.008 before deciding</dd>{% endif %}
+  {% for k, v in req.payload.items %}{% if k != "lines" and k != "payment" %}<dt>{{ k|title }}</dt><dd>{{ v }}</dd>{% endif %}{% endfor %}
 </dl>
 {% if req.payload.lines %}<h2 style="margin-top:16px">Journal lines</h2><table><tr><th>Account</th><th class="num">Debit</th><th class="num">Credit</th><th>Memo</th></tr>
 {% for l in req.payload.lines %}<tr><td class="mono">{{ l.account }}</td><td class="num">{{ l.debit }}</td><td class="num">{{ l.credit }}</td><td>{{ l.memo }}</td></tr>{% endfor %}</table>{% endif %}
