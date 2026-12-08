@@ -45,7 +45,20 @@ class OutgoingPaymentForm(forms.Form):
     customer_instruction_ref = forms.CharField(
         max_length=60, label="Signed payment order reference",
         help_text="Reference of the customer's signed instruction kept on file.")
+    settlement = forms.ChoiceField(label="How it settles", initial="INDA", choices=[
+        ("INDA", "Serial: the message goes through our correspondent (or straight to the beneficiary bank)"),
+        ("COVE", "Cover: pacs.008 straight to the beneficiary bank, pacs.009 cover to our correspondent")])
+    nostro = forms.ModelChoiceField(queryset=None, required=False, label="Our nostro account (correspondent)",
+                                    help_text="Required for a cover payment. Leave empty to pay the beneficiary bank "
+                                              "directly.")
     confirm_identity = forms.BooleanField(label="I checked the customer's signed instruction and signature")
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        from .models import CorrespondentAccount
+
+        self.fields["nostro"].queryset = CorrespondentAccount.objects.filter(
+            kind=CorrespondentAccount.Kind.NOSTRO, is_active=True)
 
     def clean_account_number(self):
         number = self.cleaned_data["account_number"].strip()
@@ -84,6 +97,17 @@ class OutgoingPaymentForm(forms.Form):
 
     def clean_correspondent_bic(self):
         return _bic(self.cleaned_data["correspondent_bic"])
+
+    def clean(self):
+        cleaned = super().clean()
+        nostro, account = cleaned.get("nostro"), getattr(self, "account", None)
+        if cleaned.get("settlement") == "COVE" and not nostro:
+            self.add_error("nostro", "A cover payment needs the nostro account that sends the cover.")
+        if nostro and account and nostro.currency != account.currency:
+            self.add_error("nostro", f"This nostro is in {nostro.currency}; the account is in {account.currency}.")
+        if nostro and cleaned.get("correspondent_bic") and cleaned["correspondent_bic"][:8] != nostro.bic[:8]:
+            self.add_error("correspondent_bic", "Leave this empty when you choose a nostro account.")
+        return cleaned
 
     def clean_creditor_country(self):
         value = self.cleaned_data["creditor_country"].strip().upper()
@@ -179,3 +203,70 @@ class RefuseRecallForm(_ReasonForm):
         from .iso20022 import cancellation
 
         return cancellation.REFUSAL_REASONS
+
+
+
+def _gl_choices():
+    from core_apps.ledger.models import ChartAccount
+    from core_apps.ledger.services import DEPOSITS, ensure_default_chart
+
+    ensure_default_chart()
+    return [(a.code, f"{a.code} {a.name}") for a in ChartAccount.objects.filter(is_active=True).exclude(code=DEPOSITS)]
+
+
+class BankTransferForm(forms.Form):
+    nostro = forms.ModelChoiceField(queryset=None, label="Pay from our nostro account")
+    amount = forms.DecimalField(max_digits=18, decimal_places=2, min_value=Decimal("0.01"),
+                                help_text="In the currency of the nostro account.")
+    creditor_bic = forms.CharField(max_length=11, label="Bank to pay (BIC)")
+    creditor_account = forms.CharField(max_length=34, required=False, label="Their account to credit (optional)")
+    gl_account = forms.ChoiceField(label="GL account to debit", help_text="What this payment is for in our books, "
+                                                                          "e.g. 1020 settlement or another nostro.")
+    remittance_info = forms.CharField(max_length=140, required=False, label="Details for the receiving bank")
+    document_ref = forms.CharField(max_length=60, label="Supporting document (deal ticket, memo)")
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        from .models import CorrespondentAccount
+
+        self.fields["nostro"].queryset = CorrespondentAccount.objects.filter(
+            kind=CorrespondentAccount.Kind.NOSTRO, is_active=True)
+        self.fields["gl_account"].choices = _gl_choices()
+
+    def clean_creditor_bic(self):
+        bic = _bic(self.cleaned_data["creditor_bic"])
+        if not bic:
+            raise forms.ValidationError("Enter the BIC of the bank to pay.")
+        return bic
+
+    def clean_remittance_info(self):
+        return _swift_text(self.cleaned_data["remittance_info"], "Details")
+
+
+class BookingForm(forms.Form):
+    gl_account = forms.ChoiceField(label="GL account to credit")
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.fields["gl_account"].choices = _gl_choices()
+
+
+class CorrespondentForm(forms.ModelForm):
+    class Meta:
+        from .models import CorrespondentAccount
+
+        model = CorrespondentAccount
+        fields = ["kind", "bic", "bank_name", "currency", "account_number", "gl_code"]
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        from core_apps.accounts.models import BankAccount
+
+        self.fields["currency"] = forms.ChoiceField(choices=BankAccount.Currency.choices)
+        self.fields["gl_code"] = forms.ChoiceField(choices=_gl_choices(), label="Mirrored by GL account")
+
+    def clean_bic(self):
+        bic = _bic(self.cleaned_data["bic"])
+        if not bic:
+            raise forms.ValidationError("Enter the bank's BIC.")
+        return bic

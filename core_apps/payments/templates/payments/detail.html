@@ -3,13 +3,15 @@
 {% block content %}
 <div class="row" style="justify-content:space-between"><div>
 <h1>{{ payment.reference }} <span class="pill {{ payment.status }}">{{ payment.get_status_display }}</span></h1>
-<p class="sub">{{ payment.get_direction_display }} pacs.008 · {{ payment.amount|floatformat:2 }} {{ payment.currency }} · {% if payment.direction == "out" %}to {{ payment.creditor_name }}{% else %}from {{ payment.debtor_name }}{% endif %}</p></div>
+<p class="sub">{{ payment.get_direction_display }} · {{ payment.get_kind_display }} · {{ payment.amount|floatformat:2 }} {{ payment.currency }} · {% if payment.direction == "out" %}to {{ payment.creditor_name }}{% else %}from {{ payment.debtor_name }}{% endif %}</p></div>
 <div class="row"><a class="btn secondary" href="{% url 'payments:xml' reference=payment.reference %}">{% icon "download" 16 %} Download XML</a>
 <a class="btn secondary" href="{% url 'payments:pdf' reference=payment.reference %}">{% icon "file-text" 16 %} Download readable PDF</a></div></div>
 {% if payment.note %}<div class="alert info">{{ payment.note }}</div>{% endif %}
 <div class="grid">
 <div class="card"><h2>Processing</h2><dl class="kv">
   <dt>Our customer account</dt><dd class="mono">{% if payment.account %}{{ payment.account.account_number }} · {{ payment.account.customer.full_name }} ({{ payment.account.currency }}){% else %}not matched{% endif %}</dd>
+  <dt>Settlement</dt><dd>{{ payment.settlement_method|default:"—" }}{% if payment.correspondent %} · {{ payment.correspondent }}{% endif %}{% if payment.settlement_method == "COVE" and payment.direction == "in" %} · cover {% if payment.cover_received %}received{% else %}<b>not received yet</b>{% endif %}{% endif %}</dd>
+  {% if payment.gl_account %}<dt>GL account</dt><dd class="mono">{{ payment.gl_account }}</dd>{% endif %}
   <dt>Prepared / imported by</dt><dd>{{ payment.created_by.email }} · {{ payment.created_at|date:"Y-m-d H:i" }}</dd>
   {% if payment.customer_instruction_ref %}<dt>Signed instruction</dt><dd>{{ payment.customer_instruction_ref }}</dd>{% endif %}
   {% if payment.source_filename %}<dt>File</dt><dd>{{ payment.source_filename }}</dd>{% endif %}
@@ -24,7 +26,12 @@
   <dt>XML SHA-256</dt><dd class="mono" style="word-break:break-all">{{ payment.xml_sha256 }}</dd>
 </dl></div>
 <div class="card"><h2>Next step</h2>
-{% if credit_form %}
+{% if booking_form %}
+  <p>A bank paid us directly (pacs.009). Choose what it is for in our books; a Head of Operations approves the booking.</p>
+  <form method="post" action="{% url 'payments:credit' reference=payment.reference %}" data-once>{% csrf_token %}
+  {% with form=booking_form %}{% include "portal/_form_fields.html" %}{% endwith %}
+  <button class="btn" type="submit">{% icon "check" 16 %} Request booking approval</button></form>
+{% elif credit_form %}
   <p>Check the beneficiary in the message against our account holder, then request the credit. A Head of Operations approves it before money reaches the account.</p>
   <form method="post" action="{% url 'payments:credit' reference=payment.reference %}" data-once>{% csrf_token %}
   {% with form=credit_form %}{% include "portal/_form_fields.html" %}{% endwith %}

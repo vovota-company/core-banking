@@ -4,13 +4,13 @@
 iso.build, iso.translate) plus `iso.read_any()` / `iso.translate_any()` for any supported message.
 """
 
-from . import cancellation, pacs002, pacs004, pacs008
+from . import cancellation, pacs002, pacs004, pacs008, pacs009
 from .common import (BIC_RE, CCY_RE, DESCRIPTIONS, IBAN_RE, SWIFT_TEXT_RE, Detected, IsoError, Party, detect,
                      is_bic, is_iban, load, normalise_iban)
 from .pacs008 import (CHARGE_BEARERS, NAMESPACE, NS_PREFIX, SETTLEMENT_METHODS, VERSION, CreditTransfer, Pacs008,
                       Pacs008Error, build, parse, translate)
 
-MODULES = {"pacs.008": pacs008, "pacs.002": pacs002, "pacs.004": pacs004,
+MODULES = {"pacs.008": pacs008, "pacs.002": pacs002, "pacs.004": pacs004, "pacs.009": pacs009,
            "camt.056": cancellation.camt056, "camt.029": cancellation.camt029}
 
 

@@ -25,17 +25,19 @@ from core_apps.portal.rbac import has_perm, require_perm
 
 from . import iso20022 as iso
 from . import services
-from .forms import (CreditForm, DeclineForm, OutgoingPaymentForm, RecallForm, RefuseRecallForm, ReturnForm,
-                    TransmittedForm, XmlUploadForm)
-from .models import Payment, SwiftMessage
+from .forms import (BankTransferForm, BookingForm, CorrespondentForm, CreditForm, DeclineForm, OutgoingPaymentForm,
+                    RecallForm, RefuseRecallForm, ReturnForm, TransmittedForm, XmlUploadForm)
+from .models import CorrespondentAccount, Payment, SwiftMessage
 
 S = Payment.Status
 
 
 def _translation(payment: Payment):
+    if not payment.xml:  # a bank transfer gets its message when it is released
+        return [], ""
     try:
-        return iso.translate(iso.parse(payment.xml)), ""
-    except iso.Pacs008Error as exc:  # stored messages were validated on the way in; this is defensive
+        return iso.translate_any(payment.xml)[1], ""
+    except iso.IsoError as exc:  # stored messages were validated on the way in; this is defensive
         return [], str(exc)
 
 
@@ -68,7 +70,10 @@ def payment_detail(request, reference):
     audit(request, "payment_viewed", object_type="payment", object_id=str(payment.pk), reference=payment.reference)
     user = request.user
     ctx = {"payment": payment, "sections": sections, "error": error}
-    if payment.direction == Payment.Direction.INCOMING and payment.status in (S.RECEIVED, S.FAILED) \
+    if payment.kind == Payment.Kind.BANK and payment.direction == Payment.Direction.INCOMING \
+            and payment.status in (S.RECEIVED, S.FAILED, S.REJECTED) and has_perm(user, "payments.receive"):
+        ctx["booking_form"] = BookingForm()
+    elif payment.direction == Payment.Direction.INCOMING and payment.status in (S.RECEIVED, S.FAILED, S.REJECTED) \
             and has_perm(user, "payments.receive"):
         ctx["credit_form"] = CreditForm(initial={"account_number": payment.account.account_number
                                                  if payment.account_id else ""})
@@ -77,7 +82,8 @@ def payment_detail(request, reference):
         ctx["decline_form"] = DeclineForm()
     if payment.status in (S.REJECTED_REMOTE, S.RETURNED_REMOTE) and has_perm(user, "payments.receive"):
         ctx["can_refund"] = True
-    if payment.direction == Payment.Direction.INCOMING and payment.status in services.RETURNABLE \
+    if payment.direction == Payment.Direction.INCOMING and payment.kind == Payment.Kind.CUSTOMER \
+            and payment.status in services.RETURNABLE \
             and has_perm(user, "payments.receive"):
         ctx["return_form"] = ReturnForm(initial={"reason_code": "FOCR"} if payment.cancellation_status == "received" else None)
         if payment.cancellation_status == Payment.Cancellation.RECEIVED:
@@ -179,7 +185,8 @@ def new_outgoing(request):
                 creditor_country=d["creditor_country"], creditor_address=d["creditor_address"],
                 correspondent_bic=d["correspondent_bic"], charge_bearer=d["charge_bearer"],
                 remittance_info=d["remittance_info"], end_to_end_id=d["end_to_end_id"], purpose=d["purpose"],
-                customer_instruction_ref=d["customer_instruction_ref"], request=request)
+                customer_instruction_ref=d["customer_instruction_ref"], settlement=d["settlement"],
+                correspondent=d["nostro"], request=request)
         except BankingError as exc:
             form.add_error(None, str(exc.detail))
         else:
@@ -217,6 +224,18 @@ def import_incoming(request):
 @require_perm("payments.receive")
 def request_credit(request, reference):
     payment = get_object_or_404(Payment, reference=reference)
+    if payment.kind == Payment.Kind.BANK:
+        form = BookingForm(request.POST)
+        try:
+            if not form.is_valid():
+                raise services.PaymentError("Choose the GL account.")
+            payment = services.request_booking(payment, maker=request.user, gl_account=form.cleaned_data["gl_account"],
+                                               request=request)
+        except BankingError as exc:
+            messages.error(request, str(exc.detail))
+        else:
+            messages.success(request, f"Booking sent for approval ({payment.approval_reference}).")
+        return redirect("payments:detail", reference=reference)
     form = CreditForm(request.POST)
     if not form.is_valid():
         for errors in form.errors.values():
@@ -402,3 +421,49 @@ def recall(request, reference):
         lambda p, d: services.request_cancellation(p, user=request.user, reason_code=d["reason_code"],
                                                    reason_text=d["reason_text"], request=request),
         "Recall requested. A camt.056 is in the SWIFT outbox for the receiving bank.")
+
+
+
+# ------------------------------------------------------------------ bank-to-bank and correspondents
+@require_perm("payments.bank_transfer")
+def new_bank_transfer(request):
+    form = BankTransferForm(request.POST or None)
+    if request.method == "POST" and form.is_valid():
+        d = form.cleaned_data
+        try:
+            payment = services.prepare_bank_transfer(
+                maker=request.user, correspondent=d["nostro"], amount=d["amount"], creditor_bic=d["creditor_bic"],
+                creditor_account=d["creditor_account"], gl_account=d["gl_account"],
+                remittance_info=d["remittance_info"], document_ref=d["document_ref"], request=request)
+        except BankingError as exc:
+            form.add_error(None, str(exc.detail))
+        else:
+            messages.success(request, f"Bank transfer {payment.reference} sent for release approval "
+                                      f"({payment.approval_reference}).")
+            return redirect("payments:detail", reference=payment.reference)
+    return render(request, "payments/bank_transfer.html", {"form": form})
+
+
+@require_perm("payments.view", "payments.correspondents")
+def correspondents(request):
+    can_manage = has_perm(request.user, "payments.correspondents")
+    form = CorrespondentForm(request.POST or None) if can_manage else None
+    if request.method == "POST":
+        if not can_manage:
+            return render(request, "portal/forbidden.html", status=403)
+        if "toggle" in request.POST:
+            acct = get_object_or_404(CorrespondentAccount, pk=request.POST["toggle"])
+            acct.is_active = not acct.is_active
+            acct.save(update_fields=["is_active", "updated_at"])
+            audit(request, "correspondent_toggled", object_type="correspondent", object_id=str(acct.pk),
+                  detail=f"{acct} active={acct.is_active}")
+            return redirect("payments:correspondents")
+        if form.is_valid():
+            acct = form.save(commit=False)
+            acct.created_by = request.user
+            acct.save()
+            audit(request, "correspondent_added", object_type="correspondent", object_id=str(acct.pk), detail=str(acct))
+            messages.success(request, f"{acct} added.")
+            return redirect("payments:correspondents")
+    return render(request, "payments/correspondents.html", {
+        "items": CorrespondentAccount.objects.all(), "form": form, "can_manage": can_manage})

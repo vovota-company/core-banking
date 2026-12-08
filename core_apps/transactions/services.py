@@ -191,6 +191,7 @@ def _require_bank_staff(actor) -> None:
 @db_transaction.atomic
 def swift_debit(
     *, account_id, amount: Decimal, currency: str, actor, description: str = "", approved_by=None, ip=None,
+    counter_gl=None,
 ) -> Transaction:
     """Debit a customer for an outgoing ISO 20022 (pacs.008) payment that has passed maker/checker."""
     _require_bank_staff(actor)
@@ -207,7 +208,7 @@ def swift_debit(
         balance_after=account.balance, description=description[:255], created_by=actor,
         channel=Transaction.Channel.SWIFT, branch=getattr(actor, "branch", None),
     )
-    post_customer_transaction(txn, approved_by=approved_by)
+    post_customer_transaction(txn, approved_by=approved_by, counter_gl=counter_gl)
     _flag_if_suspicious(txn, actor, ip)
     return txn
 
@@ -215,6 +216,7 @@ def swift_debit(
 @db_transaction.atomic
 def swift_credit(
     *, account_id, amount: Decimal, currency: str, actor, description: str = "", approved_by=None, ip=None,
+    counter_gl=None,
 ) -> Transaction:
     """Credit a beneficiary with an incoming ISO 20022 (pacs.008) payment that has passed maker/checker."""
     _require_bank_staff(actor)
@@ -229,6 +231,6 @@ def swift_credit(
         balance_after=account.balance, description=description[:255], created_by=actor,
         channel=Transaction.Channel.SWIFT, branch=getattr(actor, "branch", None),
     )
-    post_customer_transaction(txn, approved_by=approved_by)
+    post_customer_transaction(txn, approved_by=approved_by, counter_gl=counter_gl)
     _flag_if_suspicious(txn, actor, ip)
     return txn

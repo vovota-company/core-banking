@@ -127,7 +127,8 @@ class PaymentsBase(BankingTestCase):
                 "creditor_account": "GB82 WEST 1234 5698 7654 32", "creditor_bic": "NWBKGB2L",
                 "creditor_country": "GB", "creditor_address": "1 High Street\nLondon", "correspondent_bic": "",
                 "charge_bearer": "SHAR", "remittance_info": "Invoice 9", "end_to_end_id": "CUST-REF-9",
-                "purpose": "SUPP", "customer_instruction_ref": "PO-2026-001", "confirm_identity": "on"}
+                "purpose": "SUPP", "customer_instruction_ref": "PO-2026-001", "confirm_identity": "on",
+                "settlement": "INDA", "nostro": ""}
         data.update(overrides)
         return data
 
@@ -260,7 +261,8 @@ class PaymentsWorkflowTests(PaymentsBase):
         self.assertEqual(self.acct.balance, Decimal("1250.00"))
         lines = {(l.account.code, l.debit, l.credit)
                  for l in Journal.objects.get(source_ref=payment.transaction.reference).lines.select_related("account")}
-        self.assertEqual(lines, {("1030", Decimal("250.00"), Decimal("0")), ("2010", Decimal("0"), Decimal("250.00"))})
+        # INDA from the sender: we debit the sending bank's account with us (vostro, "due to banks")
+        self.assertEqual(lines, {("2040", Decimal("250.00"), Decimal("0")), ("2010", Decimal("0"), Decimal("250.00"))})
 
         # the customer sees it in mobile banking as a credit from the bank's payments department
         self.client.logout()
@@ -613,3 +615,142 @@ class ReturnsAndRecallsTests(PaymentsBase):
                            (recall_xml(payment.uetr, reason="FRAD"), "Fraudulent origin")]:
             res = self.client.post(reverse("payments:translate"), {"file": SimpleUploadedFile("m.xml", data), "as": "html"})
             self.assertContains(res, text)
+
+
+from core_apps.ledger.models import ChartAccount  # noqa: E402
+
+from .iso20022 import pacs009  # noqa: E402
+from .models import CorrespondentAccount  # noqa: E402
+
+
+class Pacs009AndCorrespondentTests(PaymentsBase):
+    def setUp(self):
+        super().setUp()
+        from core_apps.ledger.services import ensure_default_chart
+        ensure_default_chart()
+        ChartAccount.objects.create(code="1031", name="Nostro Citibank NY USD", category="asset")
+        self.nostro = CorrespondentAccount.objects.create(
+            kind="nostro", bic="CITIUS33", bank_name="Citibank NY", currency="USD", account_number="36001234",
+            gl_code="1031", created_by=self.head_ops)
+        self.dealer = staff_user("treasury_dealer", branch=self.ho)
+
+    def journal_lines(self, ref):
+        return {(l.account.code, l.debit, l.credit)
+                for l in Journal.objects.get(source_ref=ref).lines.select_related("account")}
+
+    def test_head_of_operations_adds_correspondent_others_only_view(self):
+        self.login(self.head_ops)
+        self.client.post(reverse("payments:correspondents"), {
+            "kind": "vostro", "bic": "DEUTDEFF", "bank_name": "Deutsche Bank", "currency": "USD",
+            "account_number": "0099887766", "gl_code": "2040"})
+        self.assertTrue(CorrespondentAccount.objects.filter(kind="vostro", bic="DEUTDEFF").exists())
+        self.login(self.officer)
+        res = self.client.get(reverse("payments:correspondents"))
+        self.assertEqual(res.status_code, 200)
+        self.assertIsNone(res.context["form"])
+        self.assertEqual(self.client.post(reverse("payments:correspondents"), {"toggle": self.nostro.pk}).status_code, 403)
+
+    def test_serial_payment_through_nostro_posts_to_its_gl(self):
+        payment = self.prepare(nostro=self.nostro.pk)
+        self.assertEqual(payment.instructed_agent_bic, "CITIUS33")
+        self.approve(payment)
+        self.assertEqual(self.journal_lines(payment.transaction.reference),
+                         {("2010", Decimal("400.00"), Decimal("0")), ("1031", Decimal("0"), Decimal("400.00"))})
+
+    def test_cover_payment_sends_pacs008_and_pacs009_cov(self):
+        payment = self.prepare(nostro=self.nostro.pk, settlement="COVE")
+        self.approve(payment)
+        direct = payment.messages.get(msg_type="pacs.008")
+        cover = payment.messages.get(msg_type="pacs.009")
+        self.assertEqual((direct.counterparty_bic, cover.counterparty_bic), ("NWBKGB2L", "CITIUS33"))
+        self.assertEqual(iso.parse(direct.xml).settlement_method, "COVE")
+        tx = pacs009.parse(cover.xml).transactions[0]
+        self.assertTrue(tx.is_cover)
+        self.assertEqual((tx.uetr, tx.creditor_bic, tx.underlying.creditor.name), (payment.uetr, "NWBKGB2L", "ACME Ltd"))
+
+    def test_cover_requires_nostro(self):
+        self.login(self.officer)
+        res = self.client.post(reverse("payments:new"), self.outgoing_data(settlement="COVE"))
+        self.assertIn("nostro", res.context["form"].errors)
+
+    def test_bank_transfer_by_treasury_dealer(self):
+        self.login(self.dealer)
+        res = self.client.post(reverse("payments:bank_transfer"), {
+            "nostro": self.nostro.pk, "amount": "50000.00", "creditor_bic": "BNPAFRPP", "creditor_account": "FR-NOSTRO-1",
+            "gl_account": "1020", "remittance_info": "Funding", "document_ref": "DEAL-77"})
+        payment = Payment.objects.get(kind="bank")
+        self.assertRedirects(res, reverse("payments:detail", kwargs={"reference": payment.reference}))
+        self.approve(payment)
+        self.assertEqual(payment.status, Payment.Status.RELEASED)
+        self.assertEqual(self.journal_lines(payment.reference),
+                         {("1020", Decimal("50000.00"), Decimal("0")), ("1031", Decimal("0"), Decimal("50000.00"))})
+        msg = payment.messages.get()
+        tx = pacs009.parse(msg.xml).transactions[0]
+        self.assertEqual((msg.counterparty_bic, tx.creditor_bic, tx.debtor_account, tx.is_cover),
+                         ("CITIUS33", "BNPAFRPP", "36001234", False))
+        from . import services
+        services.mark_transmitted(msg, user=self.officer, swift_ack_ref="X")
+        payment.refresh_from_db()
+        self.assertEqual(payment.status, Payment.Status.TRANSMITTED)
+        self.assertEqual(Transaction.objects.count(), 0)  # no customer involved
+
+    def test_treasury_dealer_cannot_make_customer_payments(self):
+        self.login(self.dealer)
+        self.assertEqual(self.client.get(reverse("payments:new")).status_code, 403)
+        self.login(self.officer)
+        self.assertEqual(self.client.get(reverse("payments:bank_transfer")).status_code, 403)
+
+    def cover_xml(self, uetr, amount="250.00", sender="CITIUS33", msg_id="CITI-COV-1"):
+        cover = pacs009.Pacs009(message_id=msg_id, created_at="2026-12-08T10:00:00+00:00", transactions=[
+            pacs009.FITransfer(instruction_id="C1", uetr=uetr, amount=Decimal(amount), currency="USD",
+                               settlement_date=date(2026, 12, 8), instructing_agent_bic=sender,
+                               instructed_agent_bic="MAROBIBI", debtor_bic="DEUTDEFF", creditor_bic="MAROBIBI",
+                               underlying=pacs009.Underlying(debtor=iso.Party(name="Hans Muller GmbH"),
+                                                             creditor=iso.Party(name="Cathy Customer")))])
+        return common.envelope(pacs009.build_document(cover), None)
+
+    def cove_incoming(self):
+        xml = incoming_xml(account=self.acct.account_number).replace(b"<SttlmMtd>INDA", b"<SttlmMtd>COVE")
+        self.upload(xml)
+        return Payment.objects.get(direction="in", kind="customer")
+
+    def test_incoming_cove_waits_for_cover_then_credits_against_nostro(self):
+        payment = self.cove_incoming()
+        self.client.post(reverse("payments:credit", kwargs={"reference": payment.reference}),
+                         {"account_number": self.acct.account_number, "confirm_name": "on"})
+        payment.refresh_from_db()
+        self.assertEqual(payment.status, Payment.Status.RECEIVED)  # refused: no cover yet
+        self.upload(self.cover_xml(payment.uetr))
+        payment.refresh_from_db()
+        self.assertTrue(payment.cover_received)
+        self.assertEqual(payment.correspondent, self.nostro)
+        self.client.post(reverse("payments:credit", kwargs={"reference": payment.reference}),
+                         {"account_number": self.acct.account_number, "confirm_name": "on"})
+        payment.refresh_from_db()
+        self.approve(payment)
+        self.assertEqual(self.journal_lines(payment.transaction.reference),
+                         {("1031", Decimal("250.00"), Decimal("0")), ("2010", Decimal("0"), Decimal("250.00"))})
+
+    def test_cover_arriving_first_is_matched_later(self):
+        uetr = "8a562c67-ca16-48ba-b074-65581be6f001"
+        self.upload(self.cover_xml(uetr))
+        self.assertEqual(SwiftMessage.objects.get(msg_type="pacs.009").status, SwiftMessage.Status.NEEDS_ACTION)
+        payment = self.cove_incoming()
+        self.assertTrue(payment.cover_received)
+        self.assertEqual(SwiftMessage.objects.get(msg_type="pacs.009").status, SwiftMessage.Status.PROCESSED)
+
+    def test_incoming_bank_transfer_booked_to_gl(self):
+        core = pacs009.Pacs009(message_id="BNP-1", created_at="2026-12-08T10:00:00+00:00", transactions=[
+            pacs009.FITransfer(instruction_id="B1", uetr="11111111-1111-4111-8111-111111111111",
+                               amount=Decimal("1500.00"), currency="USD", settlement_date=date(2026, 12, 8),
+                               instructing_agent_bic="BNPAFRPP", instructed_agent_bic="MAROBIBI",
+                               debtor_bic="BNPAFRPP", creditor_bic="MAROBIBI", remittance_info="Fee rebate")])
+        self.upload(common.envelope(pacs009.build_document(core), None))
+        payment = Payment.objects.get(kind="bank")
+        self.client.post(reverse("payments:credit", kwargs={"reference": payment.reference}), {"gl_account": "4010"})
+        payment.refresh_from_db()
+        self.assertEqual(payment.status, Payment.Status.PENDING_CREDIT)
+        self.approve(payment)
+        self.assertEqual(payment.status, Payment.Status.CREDITED)
+        self.assertEqual(self.journal_lines(payment.reference),
+                         {("2040", Decimal("1500.00"), Decimal("0")), ("4010", Decimal("0"), Decimal("1500.00"))})

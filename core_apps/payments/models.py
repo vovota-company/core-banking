@@ -11,6 +11,34 @@ def new_ref() -> str:
     return "PAY" + uuid.uuid4().hex[:12].upper()
 
 
+class CorrespondentAccount(TimeStampedModel):
+    """An account between us and another bank, and the GL account that mirrors it.
+
+    * nostro: our account held at the other bank (asset). Money we send through them leaves it.
+    * vostro: the other bank's account held with us (liability "due to banks").
+    """
+
+    class Kind(models.TextChoices):
+        NOSTRO = "nostro", "Nostro (our account at the other bank)"
+        VOSTRO = "vostro", "Vostro (their account with us)"
+
+    kind = models.CharField(max_length=6, choices=Kind.choices)
+    bic = models.CharField(max_length=11, help_text="The other bank's BIC")
+    bank_name = models.CharField(max_length=140)
+    currency = models.CharField(max_length=3)
+    account_number = models.CharField(max_length=34, help_text="Account number as the account-holding bank knows it")
+    gl_code = models.CharField(max_length=10, help_text="Chart of accounts code that mirrors this account")
+    is_active = models.BooleanField(default=True)
+    created_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="+")
+
+    class Meta:
+        ordering = ["kind", "currency", "bic"]
+        constraints = [models.UniqueConstraint(fields=["kind", "bic", "currency"], name="correspondent_unique")]
+
+    def __str__(self) -> str:
+        return f"{self.get_kind_display().split(' ')[0]} {self.bic} {self.currency} ({self.gl_code})"
+
+
 class Payment(TimeStampedModel):
     """One ISO 20022 pacs.008 credit transfer, outgoing (we pay out) or incoming (we credit a customer).
 
@@ -43,9 +71,21 @@ class Payment(TimeStampedModel):
         REJECTED = "rejected", "Rejected by approver"
         FAILED = "failed", "Approved but could not be posted"
 
+    class Kind(models.TextChoices):
+        CUSTOMER = "customer", "Customer payment (pacs.008)"
+        BANK = "bank", "Bank-to-bank transfer (pacs.009)"
+        COVER = "cover", "Cover for a customer payment (pacs.009 COV)"
+
     reference = models.CharField(max_length=15, unique=True, default=new_ref, editable=False)
     direction = models.CharField(max_length=3, choices=Direction.choices, db_index=True)
+    kind = models.CharField(max_length=8, choices=Kind.choices, default=Kind.CUSTOMER, db_index=True)
     status = models.CharField(max_length=16, choices=Status.choices, db_index=True)
+    settlement_method = models.CharField(max_length=4, blank=True, help_text="INDA, INGA, COVE or CLRG")
+    correspondent = models.ForeignKey(CorrespondentAccount, null=True, blank=True, on_delete=models.PROTECT,
+                                      related_name="payments", help_text="Nostro/vostro the money moves through")
+    gl_account = models.CharField(max_length=10, blank=True,
+                                  help_text="Bank-to-bank transfers: GL account booked against the nostro")
+    cover_received = models.BooleanField(default=False, help_text="COVE payments: the pacs.009 cover arrived")
 
     # Identification (GrpHdr / PmtId)
     message_id = models.CharField(max_length=35)

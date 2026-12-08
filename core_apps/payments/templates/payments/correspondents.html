@@ -1,0 +1,13 @@
+{% extends "portal/base.html" %}{% load portal_tags %}
+{% block title %}Correspondent accounts{% endblock %}
+{% block content %}
+<h1>Correspondent accounts (nostro / vostro)</h1>
+<p class="sub">Which account money moves through with each bank, and the GL account that mirrors it. Outgoing payments post to the nostro at the bank we instruct; incoming payments post to the vostro (INDA) or nostro (INGA, cover) of the sending bank. Without a match, the general nostro (1030) or "due to banks" (2040) account is used.</p>
+<div class="card"><div class="table-wrap"><table><tr><th>Type</th><th>Bank</th><th>BIC</th><th>Currency</th><th>Account</th><th>GL</th><th>Status</th>{% if can_manage %}<th></th>{% endif %}</tr>
+{% for a in items %}<tr><td>{{ a.get_kind_display }}</td><td>{{ a.bank_name }}</td><td class="mono">{{ a.bic }}</td><td>{{ a.currency }}</td><td class="mono">{{ a.account_number }}</td><td class="mono">{{ a.gl_code }}</td>
+<td><span class="pill {% if a.is_active %}active{% else %}closed{% endif %}">{% if a.is_active %}Active{% else %}Inactive{% endif %}</span></td>
+{% if can_manage %}<td><form method="post">{% csrf_token %}<button class="btn secondary sm" name="toggle" value="{{ a.pk }}">{% if a.is_active %}Deactivate{% else %}Activate{% endif %}</button></form></td>{% endif %}</tr>
+{% empty %}<tr><td colspan="8" class="empty">No correspondent accounts yet.</td></tr>{% endfor %}</table></div></div>
+{% if form %}<div class="card" style="max-width:640px"><h2>Add an account</h2><form method="post" data-once>{% csrf_token %}{% include "portal/_form_fields.html" %}
+<button class="btn" type="submit">{% icon "plus" 16 %} Add</button></form></div>{% endif %}
+{% endblock %}

@@ -25,11 +25,13 @@ from core_apps.accounts.models import BankAccount
 from core_apps.approvals import services as approvals
 from core_apps.common.exceptions import BankingError
 from core_apps.portal.audit import audit
+from core_apps.ledger import services as ledger
+from core_apps.ledger.models import Journal
 from core_apps.transactions import services as money
 
 from . import iso20022 as iso
-from .iso20022 import cancellation, common, pacs002, pacs004, pacs008
-from .models import Payment, SwiftMessage
+from .iso20022 import cancellation, common, pacs002, pacs004, pacs008, pacs009
+from .models import CorrespondentAccount, Payment, SwiftMessage
 
 S = Payment.Status
 M = SwiftMessage
@@ -60,6 +62,35 @@ def find_account(identifier: str):
     if iso.IBAN_RE.match(ident) and ident[-10:].isdigit():
         return BankAccount.objects.select_related("customer").filter(account_number=ident[-10:]).first()
     return None
+
+
+# ------------------------------------------------------------------ settlement accounts
+def correspondent_for(kind: str, bic: str, currency: str):
+    """Active nostro/vostro with that bank (matched on the 8-character BIC) in that currency."""
+    if not bic:
+        return None
+    return CorrespondentAccount.objects.filter(kind=kind, currency=currency, is_active=True,
+                                               bic__startswith=bic[:8].upper()).first()
+
+
+def outgoing_settlement(payment: Payment):
+    """(correspondent, GL code) the money leaves through: our nostro at the bank we instruct (or the cover bank)."""
+    acct = payment.correspondent or correspondent_for(CorrespondentAccount.Kind.NOSTRO, payment.instructed_agent_bic,
+                                                      payment.currency)
+    return acct, (acct.gl_code if acct else ledger.NOSTRO)
+
+
+def incoming_settlement(payment: Payment):
+    """(correspondent, GL code) the money arrived on, from the settlement method of the incoming message."""
+    if payment.correspondent_id:
+        return payment.correspondent, payment.correspondent.gl_code
+    if payment.settlement_method == "CLRG":
+        return None, "1020"
+    if payment.settlement_method == "INDA":  # we debit the sending bank's account with us
+        acct = correspondent_for(CorrespondentAccount.Kind.VOSTRO, payment.sender_bic, payment.currency)
+        return acct, (acct.gl_code if acct else "2040")
+    acct = correspondent_for(CorrespondentAccount.Kind.NOSTRO, payment.sender_bic, payment.currency)
+    return acct, (acct.gl_code if acct else ledger.NOSTRO)
 
 
 # ------------------------------------------------------------------ outbox
@@ -94,7 +125,9 @@ def mark_transmitted(message: SwiftMessage, *, user, swift_ack_ref: str, request
     message.swift_ack_ref = swift_ack_ref.strip()[:60]
     message.save()
     payment = message.payment
-    if payment is not None and message.msg_type == "pacs.008" and payment.status == S.RELEASED:
+    sends_payment = message.msg_type == "pacs.008" or (message.msg_type == "pacs.009" and payment is not None
+                                                        and payment.kind == Payment.Kind.BANK)
+    if payment is not None and sends_payment and payment.status == S.RELEASED:
         payment.status, payment.transmitted_by, payment.transmitted_at = S.TRANSMITTED, user, message.transmitted_at
         payment.swift_ack_ref = message.swift_ack_ref
         payment.save()
@@ -117,16 +150,26 @@ def _outgoing_message(payment: Payment, *, debtor: BankAccount, creditor_address
                            account=payment.creditor_account, account_is_iban=iso.is_iban(payment.creditor_account),
                            agent_bic=payment.creditor_agent_bic),
     )
-    return iso.Pacs008(message_id=payment.message_id, created_at=created_at, settlement_method="INDA",
-                       transactions=[tx])
+    return iso.Pacs008(message_id=payment.message_id, created_at=created_at,
+                       settlement_method=payment.settlement_method or "INDA", transactions=[tx])
 
 
 @transaction.atomic
 def prepare_outgoing(*, maker, account: BankAccount, amount: Decimal, creditor_name: str, creditor_account: str,
                      creditor_bic: str, creditor_country: str, creditor_address: str = "", correspondent_bic: str = "",
                      charge_bearer: str = "SHAR", remittance_info: str = "", end_to_end_id: str = "",
-                     purpose: str = "", customer_instruction_ref: str = "", request=None) -> Payment:
-    """Maker step. Nothing is debited yet; the draft message is shown to the approver."""
+                     purpose: str = "", customer_instruction_ref: str = "", settlement: str = "INDA",
+                     correspondent: CorrespondentAccount | None = None, request=None) -> Payment:
+    """Maker step. Nothing is debited yet; the draft message is shown to the approver.
+
+    settlement INDA (serial): the pacs.008 goes to our correspondent (if given) or straight to the beneficiary bank.
+    settlement COVE: the pacs.008 goes straight to the beneficiary bank and a pacs.009 COV to our correspondent."""
+    if correspondent is not None:
+        if correspondent.kind != CorrespondentAccount.Kind.NOSTRO or correspondent.currency != account.currency:
+            raise PaymentError(f"Choose one of our {account.currency} nostro accounts.")
+        correspondent_bic = correspondent.bic
+    if settlement == "COVE" and correspondent is None:
+        raise PaymentError("A cover payment needs the nostro account that will send the cover.")
     if not account.is_active:
         raise PaymentError(f"Account {account.account_number} is {account.status}.")
     if account.balance < amount:
@@ -138,9 +181,11 @@ def prepare_outgoing(*, maker, account: BankAccount, amount: Decimal, creditor_n
         charge_bearer=charge_bearer, debtor_name=account.customer.full_name, debtor_account=account.account_number,
         debtor_agent_bic=settings.BANK_BIC, creditor_name=creditor_name,
         creditor_account=iso.normalise_iban(creditor_account) if iso.is_iban(creditor_account) else creditor_account,
-        creditor_agent_bic=creditor_bic, instructed_agent_bic=correspondent_bic or creditor_bic,
+        creditor_agent_bic=creditor_bic,
+        instructed_agent_bic=creditor_bic if settlement == "COVE" else (correspondent_bic or creditor_bic),
         instructing_agent_bic=settings.BANK_BIC, remittance_info=remittance_info, account=account,
-        customer_instruction_ref=customer_instruction_ref, created_by=maker,
+        customer_instruction_ref=customer_instruction_ref, created_by=maker, settlement_method=settlement,
+        correspondent=correspondent,
     )
     payment.instruction_id = payment.reference
     extra = {"creditor_address": [l for l in creditor_address.splitlines() if l.strip()][:3],
@@ -158,6 +203,7 @@ def prepare_outgoing(*, maker, account: BankAccount, amount: Decimal, creditor_n
                  "payer": account.customer.full_name, "beneficiary": creditor_name,
                  "beneficiary_account": payment.creditor_account, "beneficiary_bank": creditor_bic,
                  "sent_to_bank": payment.instructed_agent_bic, "charges": charge_bearer,
+                 "settlement": settlement + (f" (cover via {correspondent.bic})" if settlement == "COVE" else ""),
                  "message_to_beneficiary": remittance_info, "customer_instruction": customer_instruction_ref,
                  "uetr": payment.uetr, **extra},
     )
@@ -170,14 +216,17 @@ def prepare_outgoing(*, maker, account: BankAccount, amount: Decimal, creditor_n
 
 
 def execute_release(req, checker, request):
-    """Checker step (runs inside the approval's transaction): debit, post, finalise the XML, queue it."""
-    payment = Payment.objects.select_for_update().select_related("account__customer").get(
+    """Checker step (runs inside the approval's transaction): debit/post, finalise the XML, queue it."""
+    payment = Payment.objects.select_for_update().select_related("account__customer", "correspondent").get(
         reference=req.payload["payment"])
     if payment.status != S.PENDING_RELEASE:
         raise PaymentError(f"Payment {payment.reference} is {payment.get_status_display().lower()}.")
+    correspondent, gl = outgoing_settlement(payment)
+    if payment.kind == Payment.Kind.BANK:
+        return _release_bank_transfer(payment, req, checker, request, gl)
     txn = money.swift_debit(
         account_id=payment.account_id, amount=payment.amount, currency=payment.currency, actor=req.maker,
-        approved_by=checker,
+        approved_by=checker, counter_gl=gl,
         description=f"SWIFT payment to {payment.creditor_name}, {payment.creditor_account} "
                     f"({payment.creditor_agent_bic}) {payment.remittance_info}".strip(),
     )
@@ -188,15 +237,93 @@ def execute_release(req, checker, request):
     payment.xml = iso.build(final).decode("utf-8")
     payment.xml_sha256 = _sha(payment.xml)
     payment.settlement_date = final.transactions[0].settlement_date
-    payment.status, payment.transaction = S.RELEASED, txn
+    payment.status, payment.transaction, payment.correspondent = S.RELEASED, txn, correspondent
     payment.approved_by, payment.approved_at = checker, timezone.now()
     payment.save()
     queue_message(doc=pacs008.build_document(final), msg_type="pacs.008", msg_def=pacs008.MSG_DEF,
                   message_id=payment.message_id, to_bic=payment.instructed_agent_bic, user=checker, payment=payment,
                   summary=f"{payment.amount} {payment.currency} to {payment.creditor_name}", request=request)
+    if payment.settlement_method == "COVE":
+        tx = final.transactions[0]
+        cover_id = new_message_id()
+        cover = pacs009.Pacs009(message_id=cover_id, created_at=_now_iso(), transactions=[pacs009.FITransfer(
+            instruction_id=payment.reference + "C", end_to_end_id=payment.end_to_end_id, uetr=payment.uetr,
+            amount=payment.amount, currency=payment.currency, settlement_date=payment.settlement_date,
+            instructing_agent_bic=settings.BANK_BIC, instructed_agent_bic=correspondent.bic,
+            debtor_bic=settings.BANK_BIC, debtor_account=correspondent.account_number,
+            creditor_bic=payment.creditor_agent_bic,
+            underlying=pacs009.Underlying(debtor=tx.debtor, creditor=tx.creditor,
+                                          remittance_info=payment.remittance_info,
+                                          instructed_amount=payment.amount, currency=payment.currency))])
+        queue_message(doc=pacs009.build_document(cover), msg_type="pacs.009", msg_def=pacs009.MSG_DEF,
+                      message_id=cover_id, to_bic=correspondent.bic, user=checker, payment=payment, request=request,
+                      summary=f"Cover (COV) for {payment.reference}")
     audit(request, "payment_released", actor=checker, object_type="payment", object_id=str(payment.pk),
           reference=payment.reference, detail=f"{txn.reference} debited; pacs.008 {payment.message_id} to outbox")
     return txn.reference
+
+
+def _release_bank_transfer(payment, req, checker, request, nostro_gl):
+    journal = ledger.post_journal(
+        source=Journal.Source.PAYMENT_OUT, currency=payment.currency, created_by=req.maker, approved_by=checker,
+        source_ref=payment.reference, description=f"pacs.009 to {payment.creditor_agent_bic} {payment.remittance_info}"[:255],
+        lines=[(payment.gl_account, payment.amount, 0, f"Bank transfer {payment.reference}"),
+               (nostro_gl, 0, payment.amount, f"Nostro {payment.instructed_agent_bic}")])
+    msg_id = payment.message_id
+    payment.settlement_date = timezone.localdate()
+    doc = pacs009.build_document(pacs009.Pacs009(message_id=msg_id, created_at=_now_iso(), transactions=[
+        pacs009.FITransfer(instruction_id=payment.reference, end_to_end_id=payment.end_to_end_id, uetr=payment.uetr,
+                           amount=payment.amount, currency=payment.currency, settlement_date=payment.settlement_date,
+                           instructing_agent_bic=settings.BANK_BIC, instructed_agent_bic=payment.instructed_agent_bic,
+                           debtor_bic=settings.BANK_BIC,
+                           debtor_account=payment.correspondent.account_number if payment.correspondent else "",
+                           creditor_bic=payment.creditor_agent_bic, creditor_account=payment.creditor_account,
+                           remittance_info=payment.remittance_info)]))
+    message = queue_message(doc=doc, msg_type="pacs.009", msg_def=pacs009.MSG_DEF, message_id=msg_id,
+                            to_bic=payment.instructed_agent_bic, user=checker, payment=payment, request=request,
+                            summary=f"{payment.amount} {payment.currency} to bank {payment.creditor_agent_bic}")
+    payment.xml, payment.xml_sha256 = message.xml, message.xml_sha256
+    payment.status, payment.approved_by, payment.approved_at = S.RELEASED, checker, timezone.now()
+    payment.save()
+    audit(request, "payment_released", actor=checker, object_type="payment", object_id=str(payment.pk),
+          reference=payment.reference, detail=f"{journal.reference}; pacs.009 {msg_id} to outbox")
+    return journal.reference
+
+
+@transaction.atomic
+def prepare_bank_transfer(*, maker, correspondent: CorrespondentAccount, amount: Decimal, creditor_bic: str,
+                          creditor_account: str = "", gl_account: str, remittance_info: str = "",
+                          document_ref: str = "", request=None) -> Payment:
+    """Maker step for a bank-to-bank payment (pacs.009) out of one of our nostro accounts."""
+    if correspondent.kind != CorrespondentAccount.Kind.NOSTRO or not correspondent.is_active:
+        raise PaymentError("Choose one of our active nostro accounts.")
+    ledger.ensure_default_chart()
+    from core_apps.ledger.models import ChartAccount
+    if gl_account == ledger.DEPOSITS or not ChartAccount.objects.filter(code=gl_account, is_active=True).exists():
+        raise PaymentError("Choose an active GL account other than customer deposits.")
+    payment = Payment(
+        direction=Payment.Direction.OUTGOING, kind=Payment.Kind.BANK, status=S.PENDING_RELEASE,
+        message_id=new_message_id(), end_to_end_id="NOTPROVIDED", uetr=str(uuid.uuid4()), amount=amount,
+        currency=correspondent.currency, debtor_name=settings.BANK_NAME, debtor_agent_bic=settings.BANK_BIC,
+        debtor_account=correspondent.account_number, creditor_name=creditor_bic, creditor_account=creditor_account,
+        creditor_agent_bic=creditor_bic, instructed_agent_bic=correspondent.bic, instructing_agent_bic=settings.BANK_BIC,
+        remittance_info=remittance_info, correspondent=correspondent, gl_account=gl_account, settlement_method="INDA",
+        customer_instruction_ref=document_ref, created_by=maker, xml="", xml_sha256="")
+    payment.instruction_id = payment.reference
+    payment.save()
+    req = approvals.create_request(
+        kind="swift_release", maker=maker, request=request, amount=amount, currency=correspondent.currency,
+        summary=f"Bank transfer pacs.009 {amount} {correspondent.currency} from nostro {correspondent.bic} to "
+                f"{creditor_bic}",
+        payload={"payment": payment.reference, "from_nostro": str(correspondent), "to_bank": creditor_bic,
+                 "to_account": creditor_account, "debit_gl": gl_account, "details": remittance_info,
+                 "supporting_document": document_ref,
+                 "uetr": payment.uetr})
+    payment.approval_reference = req.reference
+    payment.save(update_fields=["approval_reference", "updated_at"])
+    audit(request, "payment_prepared", actor=maker, object_type="payment", object_id=str(payment.pk),
+          reference=payment.reference, detail=f"pacs.009 {amount} {correspondent.currency} -> {creditor_bic}; {req.reference}")
+    return payment
 
 
 @transaction.atomic
@@ -226,9 +353,10 @@ def execute_refund(req, checker, request):
     if payment.status != S.REFUND_PENDING:
         raise PaymentError(f"Payment {payment.reference} is {payment.get_status_display().lower()}.")
     how = "returned" if payment.return_amount else "rejected"
+    _, gl = outgoing_settlement(payment)
     txn = money.swift_credit(
         account_id=payment.account_id, amount=payment.return_amount or payment.amount, currency=payment.currency,
-        actor=req.maker, approved_by=checker,
+        actor=req.maker, approved_by=checker, counter_gl=gl,
         description=f"Refund: SWIFT payment to {payment.creditor_name} was {how} by the receiving bank "
                     f"({payment.return_reason or payment.last_status_reason or payment.last_status_code})")
     payment.status = S.REFUNDED
@@ -273,6 +401,8 @@ def import_message(*, maker, data: bytes, filename: str = "", request=None) -> I
         return _import_pacs008(d, maker=maker, data=data, filename=filename, request=request)
     if d.name == "pacs.002":
         return _import_pacs002(d, maker=maker, data=data, filename=filename, request=request)
+    if d.name == "pacs.009":
+        return _import_pacs009(d, maker=maker, data=data, filename=filename, request=request)
     if d.name == "pacs.004":
         return _import_pacs004(d, maker=maker, data=data, filename=filename, request=request)
     if d.name == "camt.056":
@@ -324,15 +454,20 @@ def _import_pacs008(d, *, maker, data, filename, request) -> ImportResult:
                     creditor_agent_bic=tx.creditor.agent_bic[:11], instructed_agent_bic=tx.instructed_agent_bic[:11],
                     instructing_agent_bic=(tx.instructing_agent_bic or sender)[:11],
                     remittance_info=tx.remittance_info[:140], account=account, xml=xml, xml_sha256=_sha(xml),
-                    source_filename=filename[:120], created_by=maker, note=note, received_in=result.message)
+                    source_filename=filename[:120], created_by=maker, note=note, received_in=result.message,
+                    settlement_method=(msg.settlement_method or "")[:4])
         except IntegrityError:
             result.skipped.append(label)
             audit(request, "payment_import_duplicate", actor=maker, success=False, object_type="payment",
                   reference=msg.message_id[:40], failure_reason=f"Already imported: {label}")
             continue
+        if payment.settlement_method == "COVE":
+            _match_waiting_cover(payment, request=request, maker=maker)
         result.payments.append(payment)
         result.lines.append(f"Payment {payment.reference}: {label} from {payment.debtor_name}"
-                            + (f". {note}" if note else ""))
+                            + (f". {note}" if note else "")
+                            + (". Settled by cover: credit it once the pacs.009 cover has arrived."
+                               if payment.settlement_method == "COVE" and not payment.cover_received else ""))
         audit(request, "payment_imported", actor=maker, object_type="payment", object_id=str(payment.pk),
               reference=payment.reference, detail=f"in {label} from {payment.debtor_agent_bic}; MsgId {msg.message_id}")
     if len(result.payments) == 1:
@@ -415,12 +550,133 @@ def _close_inbound_messages(payment: Payment) -> None:
             status=M.Status.PROCESSED)
 
 
+# ------------------------------------------------------------------ incoming pacs.009 (covers and bank transfers)
+def _apply_cover(payment: Payment, *, cover_from_bic: str, message: SwiftMessage, maker, request=None) -> None:
+    payment.cover_received = True
+    payment.correspondent = correspondent_for(CorrespondentAccount.Kind.NOSTRO, cover_from_bic, payment.currency)
+    if payment.note.startswith("Waiting for the cover"):
+        payment.note = ""
+    payment.save()
+    SwiftMessage.objects.filter(pk=message.pk).update(status=M.Status.PROCESSED, payment=payment)
+    audit(request, "payment_cover_received", actor=maker, object_type="payment", object_id=str(payment.pk),
+          reference=payment.reference, detail=f"pacs.009 COV {message.message_id} from {cover_from_bic}")
+
+
+def _match_waiting_cover(payment: Payment, *, maker, request=None) -> None:
+    """A cover can arrive before its pacs.008: look for one already imported with the same UETR."""
+    if not payment.uetr:
+        return
+    for message in SwiftMessage.objects.filter(direction=M.Direction.INCOMING, msg_type="pacs.009",
+                                               status=M.Status.NEEDS_ACTION, payment__isnull=True,
+                                               xml__contains=payment.uetr):
+        for tx in pacs009.parse(message.xml).transactions:
+            if tx.is_cover and tx.uetr == payment.uetr and tx.amount == payment.amount:
+                _apply_cover(payment, cover_from_bic=tx.instructing_agent_bic or message.counterparty_bic,
+                             message=message, maker=maker, request=request)
+                return
+    payment.note = "Waiting for the cover (pacs.009): the money is not on our nostro yet."
+    payment.save(update_fields=["note", "updated_at"])
+
+
+def _import_pacs009(d, *, maker, data, filename, request) -> ImportResult:
+    msg = pacs009.parse(data, detected=d)
+    first = msg.transactions[0]
+    sender = (msg.header.get("from_bic") or first.instructing_agent_bic).upper()
+    for tx in msg.transactions:
+        ours = settings.BANK_BIC[:8]
+        if not (tx.creditor_bic[:8] == ours or tx.instructed_agent_bic[:8] == ours):
+            raise iso.IsoError(f"Transfer {tx.uetr or tx.instruction_id} is for bank {tx.creditor_bic}, not for us "
+                               f"({settings.BANK_BIC}). Nothing was imported.")
+    result = ImportResult()
+    result.message = _store_incoming(d=d, message_id=msg.message_id, counterparty=sender, data=data,
+                                     filename=filename, maker=maker, request=request,
+                                     summary=", ".join(("cover " if t.is_cover else "bank transfer ")
+                                                       + f"{t.amount} {t.currency}" for t in msg.transactions))
+    result.message.status = M.Status.NEEDS_ACTION
+    result.message.save()
+    xml = result.message.xml
+    for tx in msg.transactions:
+        if tx.is_cover:
+            payment = Payment.objects.select_for_update().filter(
+                direction=Payment.Direction.INCOMING, kind=Payment.Kind.CUSTOMER, uetr=tx.uetr).first()
+            if payment is None:
+                result.lines.append(f"Cover {tx.amount} {tx.currency} (UETR {tx.uetr}) arrived before its pacs.008: "
+                                    "it will be matched when the customer payment is imported.")
+                continue
+            if payment.amount != tx.amount or payment.currency != tx.currency:
+                result.lines.append(f"Cover {tx.amount} {tx.currency} does not match {payment.reference} "
+                                    f"({payment.amount} {payment.currency}). Investigate.")
+                continue
+            _apply_cover(payment, cover_from_bic=tx.instructing_agent_bic or sender, message=result.message,
+                         maker=maker, request=request)
+            result.message.refresh_from_db()
+            result.payments.append(payment)
+            result.lines.append(f"Cover received for {payment.reference}: it can now be credited.")
+            continue
+        try:
+            with transaction.atomic():
+                payment = Payment.objects.create(
+                    direction=Payment.Direction.INCOMING, kind=Payment.Kind.BANK, status=S.RECEIVED,
+                    message_id=msg.message_id[:35], end_to_end_id=tx.end_to_end_id[:35],
+                    instruction_id=tx.instruction_id[:35], uetr=tx.uetr[:36], amount=tx.amount, currency=tx.currency,
+                    settlement_date=tx.settlement_date, debtor_name=tx.debtor_bic, debtor_agent_bic=tx.debtor_bic[:11],
+                    debtor_account=tx.debtor_account[:34], creditor_name=settings.BANK_NAME,
+                    creditor_agent_bic=tx.creditor_bic[:11], creditor_account=tx.creditor_account[:34],
+                    instructed_agent_bic=tx.instructed_agent_bic[:11],
+                    instructing_agent_bic=(tx.instructing_agent_bic or sender)[:11],
+                    remittance_info=tx.remittance_info[:140], xml=xml, xml_sha256=_sha(xml),
+                    source_filename=filename[:120], created_by=maker, received_in=result.message,
+                    settlement_method=(msg.settlement_method or "")[:4],
+                    note="Bank-to-bank transfer: choose the GL account to book it to.")
+        except IntegrityError:
+            result.skipped.append(f"{tx.uetr} ({tx.amount} {tx.currency})")
+            continue
+        result.payments.append(payment)
+        result.lines.append(f"Bank transfer {payment.reference}: {tx.amount} {tx.currency} from {tx.debtor_bic}. "
+                            "Open it and request the booking.")
+        audit(request, "payment_imported", actor=maker, object_type="payment", object_id=str(payment.pk),
+              reference=payment.reference, detail=f"pacs.009 {tx.amount} {tx.currency} from {tx.debtor_bic}")
+    if len(result.payments) == 1 and result.message.payment_id is None:
+        result.message.payment = result.payments[0]
+        result.message.save()
+    return result
+
+
 # ------------------------------------------------------------------ incoming payments
+@transaction.atomic
+def request_booking(payment: Payment, *, maker, gl_account: str, request=None) -> Payment:
+    """Incoming bank-to-bank transfer (pacs.009): book it to a GL account (maker step)."""
+    from core_apps.ledger.models import ChartAccount
+
+    payment = Payment.objects.select_for_update().get(pk=payment.pk)
+    if payment.kind != Payment.Kind.BANK or payment.direction != Payment.Direction.INCOMING \
+            or payment.status not in (S.RECEIVED, S.FAILED, S.REJECTED):
+        raise PaymentError("This transfer is not waiting to be booked.")
+    if gl_account == ledger.DEPOSITS or not ChartAccount.objects.filter(code=gl_account, is_active=True).exists():
+        raise PaymentError("Choose an active GL account other than customer deposits.")
+    _, settlement_gl = incoming_settlement(payment)
+    req = approvals.create_request(
+        kind="swift_credit", maker=maker, request=request, amount=payment.amount, currency=payment.currency,
+        summary=f"Book incoming bank transfer {payment.amount} {payment.currency} from {payment.debtor_agent_bic} "
+                f"to GL {gl_account}",
+        payload={"payment": payment.reference, "from_bank": payment.debtor_agent_bic, "credit_gl": gl_account,
+                 "debit_gl": settlement_gl, "details": payment.remittance_info, "uetr": payment.uetr})
+    payment.gl_account, payment.status, payment.approval_reference, payment.note = gl_account, S.PENDING_CREDIT, req.reference, ""
+    payment.save()
+    audit(request, "payment_credit_requested", actor=maker, object_type="payment", object_id=str(payment.pk),
+          reference=payment.reference, detail=f"GL {gl_account}; {req.reference}")
+    return payment
+
+
 @transaction.atomic
 def request_credit(payment: Payment, *, maker, account: BankAccount, request=None) -> Payment:
     payment = Payment.objects.select_for_update().get(pk=payment.pk)
-    if payment.direction != Payment.Direction.INCOMING or payment.status not in (S.RECEIVED, S.FAILED, S.REJECTED):
+    if payment.direction != Payment.Direction.INCOMING or payment.kind != Payment.Kind.CUSTOMER \
+            or payment.status not in (S.RECEIVED, S.FAILED, S.REJECTED):
         raise PaymentError("This payment is not waiting to be credited.")
+    if payment.settlement_method == "COVE" and not payment.cover_received:
+        raise PaymentError("This payment is settled by cover and the pacs.009 cover has not arrived: the money is "
+                           "not on our nostro yet. Import the cover first.")
     if account.currency != payment.currency:
         raise PaymentError(f"Account {account.account_number} is in {account.currency}; the payment is in "
                            f"{payment.currency}.")
@@ -458,11 +714,27 @@ def _status_report_for(payment: Payment, *, status: str, user, reason_code: str 
 
 def execute_credit(req, checker, request):
     payment = Payment.objects.select_for_update().get(reference=req.payload["payment"])
+    correspondent, settlement_gl = incoming_settlement(payment)
+    if payment.kind == Payment.Kind.BANK and payment.status == S.PENDING_CREDIT:
+        journal = ledger.post_journal(
+            source=Journal.Source.PAYMENT_IN, currency=payment.currency, created_by=req.maker, approved_by=checker,
+            source_ref=payment.reference,
+            description=f"pacs.009 from {payment.debtor_agent_bic} {payment.remittance_info}"[:255],
+            lines=[(settlement_gl, payment.amount, 0, f"From {payment.debtor_agent_bic}"),
+                   (payment.gl_account, 0, payment.amount, f"Bank transfer {payment.reference}")])
+        payment.status, payment.correspondent = S.CREDITED, correspondent
+        payment.approved_by, payment.approved_at = checker, timezone.now()
+        payment.save()
+        _close_inbound_messages(payment)
+        audit(request, "payment_credited", actor=checker, object_type="payment", object_id=str(payment.pk),
+              reference=payment.reference, detail=f"{journal.reference} booked to GL {payment.gl_account}")
+        return journal.reference
     if payment.status != S.PENDING_CREDIT or payment.account_id is None:
         raise PaymentError(f"Payment {payment.reference} is {payment.get_status_display().lower()}.")
+    payment.correspondent = correspondent
     txn = money.swift_credit(
         account_id=payment.account_id, amount=payment.amount, currency=payment.currency, actor=req.maker,
-        approved_by=checker,
+        approved_by=checker, counter_gl=settlement_gl,
         description=f"SWIFT payment from {payment.debtor_name} ({payment.debtor_agent_bic}) "
                     f"{payment.remittance_info}".strip(),
     )
@@ -529,8 +801,9 @@ def request_return(payment: Payment, *, maker, reason_code: str, reason_text: st
 
     If the customer was already credited, the return debits the customer again."""
     payment = Payment.objects.select_for_update().select_related("account").get(pk=payment.pk)
-    if payment.direction != Payment.Direction.INCOMING or payment.status not in RETURNABLE:
-        raise PaymentError("Only an incoming payment that was not returned or declined can be returned.")
+    if payment.direction != Payment.Direction.INCOMING or payment.kind != Payment.Kind.CUSTOMER \
+            or payment.status not in RETURNABLE:
+        raise PaymentError("Only an incoming customer payment that was not returned or declined can be returned.")
     if reason_code not in pacs002.REASONS:
         raise PaymentError("Choose a return reason code.")
     credited = payment.status == S.CREDITED
@@ -561,7 +834,7 @@ def execute_return(req, checker, request):
     if payment.transaction_id:  # the customer had been credited: take it back (Dr deposits / Cr nostro)
         txn = money.swift_debit(
             account_id=payment.account_id, amount=payment.amount, currency=payment.currency, actor=req.maker,
-            approved_by=checker,
+            approved_by=checker, counter_gl=incoming_settlement(payment)[1],
             description=f"Return of SWIFT payment from {payment.debtor_name} ({req.payload['reason']})")
         result = txn.reference
     msg_id = new_message_id()
