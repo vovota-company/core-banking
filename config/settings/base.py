@@ -132,7 +132,7 @@ X_FRAME_OPTIONS = "DENY"
 
 # --- i18n / static ----------------------------------------------------------
 LANGUAGE_CODE = "en-us"
-TIME_ZONE = "UTC"
+TIME_ZONE = os.getenv("TIME_ZONE", "Africa/Bujumbura")  # business dates, cut-offs, daily limits: local day
 USE_I18N = True
 USE_TZ = True
 STATIC_URL = "static/"
@@ -215,6 +215,15 @@ SWIFT_OUTBOX_DIR = Path(os.getenv("SWIFT_OUTBOX_DIR", str(BASE_DIR / "var" / "sw
 SWIFT_FILE_FORMAT = os.getenv("SWIFT_FILE_FORMAT", "requestpayload")  # or "document" (no AppHdr, if the interface adds it)
 SWIFT_SEND_ACCC = env_bool("SWIFT_SEND_ACCC", True)  # confirm credits back to the sending bank with pacs.002 ACCC
 PACS008_UPLOAD_MAX_BYTES = 1024 * 1024
+# Payments released after the cut-off (bank's local time) settle on the next business day.
+SWIFT_CUTOFF_DEFAULT = os.getenv("SWIFT_CUTOFF_DEFAULT", "15:00")
+SWIFT_CUTOFFS = {"USD": os.getenv("SWIFT_CUTOFF_USD", "16:00"), "EUR": os.getenv("SWIFT_CUTOFF_EUR", "14:00")}
+BANK_HOLIDAYS = env_list("BANK_HOLIDAYS", "")          # YYYY-MM-DD, comma-separated: no settlement on these days
+# Sanctions screening of payment parties: name similarity (0-1) that counts as a possible match.
+SANCTIONS_MATCH_THRESHOLD = float(os.getenv("SANCTIONS_MATCH_THRESHOLD", "0.88"))
+# Countries whose payments are always held for compliance review (FATF "call for action"; review regularly).
+HIGH_RISK_COUNTRIES = env_list("HIGH_RISK_COUNTRIES", "KP,IR,MM")
+PAYMENT_DUPLICATE_WINDOW_HOURS = 48
 
 LOGGING = {
     "version": 1,

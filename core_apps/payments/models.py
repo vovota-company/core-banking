@@ -53,6 +53,7 @@ class Payment(TimeStampedModel):
     class Status(models.TextChoices):
         # outgoing
         PENDING_RELEASE = "pending_release", "Waiting for release approval"
+        ON_HOLD = "on_hold", "Held for sanctions review"
         RELEASED = "released", "Released: in SWIFT outbox"
         TRANSMITTED = "transmitted", "Sent through SWIFT"
         COMPLETED = "completed", "Confirmed credited by the beneficiary bank"
@@ -116,6 +117,23 @@ class Payment(TimeStampedModel):
         PENDING = "pending", "Cancellation pending at the other bank"
         ACCEPTED = "accepted", "Cancellation accepted"
         REFUSED = "refused", "Cancellation refused"
+
+    class Screening(models.TextChoices):
+        NONE = "", "Not screened"
+        CLEAR = "clear", "No match"
+        HIT = "hit", "Possible match: waiting for compliance"
+        CLEARED = "cleared", "Cleared by compliance (false positive)"
+        BLOCKED = "blocked", "Blocked by compliance (true match)"
+
+    screening_status = models.CharField(max_length=8, choices=Screening.choices, blank=True, db_index=True)
+    screening_hits = models.JSONField(default=list, blank=True)
+    screening_note = models.CharField(max_length=255, blank=True)
+    screening_decided_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True,
+                                             on_delete=models.PROTECT, related_name="+")
+    screening_decided_at = models.DateTimeField(null=True, blank=True)
+    creditor_country = models.CharField(max_length=2, blank=True)
+    debtor_country = models.CharField(max_length=2, blank=True)
+    details = models.JSONField(default=dict, blank=True, help_text="Extra message data kept for the release step")
 
     cancellation_status = models.CharField(max_length=10, choices=Cancellation.choices, blank=True)
     cancellation_reason = models.CharField(max_length=140, blank=True)
@@ -283,3 +301,22 @@ class StatementEntry(models.Model):
     @property
     def signed(self):
         return self.amount if self.is_credit else -self.amount
+
+
+class SanctionsEntry(TimeStampedModel):
+    """A name on a sanctions list the bank screens payments against (UN, OFAC, EU, national lists...)."""
+
+    name = models.CharField(max_length=200)
+    aliases = models.TextField(blank=True, help_text="Other names, separated by ;")
+    country = models.CharField(max_length=2, blank=True)
+    source = models.CharField(max_length=60, help_text="List name, e.g. UN Security Council")
+    list_ref = models.CharField(max_length=60, blank=True, help_text="Reference on that list")
+    is_active = models.BooleanField(default=True)
+    added_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="+")
+
+    class Meta:
+        ordering = ["name"]
+        verbose_name_plural = "sanctions entries"
+
+    def __str__(self) -> str:
+        return f"{self.name} ({self.source})"

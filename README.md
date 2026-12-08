@@ -29,7 +29,7 @@ python manage.py runserver
   `customer1@marov.test` / `customer2@marov.test`, same password.
 * Real installation: skip `seed_demo`; create the first administrator with
   `python manage.py create_staff you@bank.bi --role system_admin --branch HO`, then add staff from **Administration → Staff users**.
-* Tests: `python manage.py test core_apps` (127 tests).
+* Tests: `python manage.py test core_apps` (165 tests).
 
 ## How security works
 
@@ -98,22 +98,54 @@ have no pictures: upload them through *Resubmit* before opening new accounts for
 | System Administrator | security.matrix, users.manage |
 | Security Administrator / CISO | audit.export, audit.view, security.matrix |
 
-## SWIFT payments (ISO 20022 pacs.008)
+## SWIFT payments (ISO 20022, CBPR+)
 
-Staff portal → **Payments**. pacs.008 is the message one bank sends another to pay a customer.
+Staff portal → **Payments** and **Compliance**. Every file exchanged with SWIFT is kept in **SWIFT messages**; outgoing
+files carry the Business Application Header (head.001.001.02) inside a `RequestPayload` and are written to the
+outbox folder (`SWIFT_OUTBOX_DIR`) for the bank's SWIFT interface (Alliance Access / Lite2). There is no live SWIFT
+connection in this system: a Payments Officer loads each file and records the reference SWIFT returns.
 
-| Step | Who (permission) | What happens |
+| Message | Out (we send) | In (we import) |
 |---|---|---|
-| Translate and download | Payments Officer, Head of Operations, Compliance Officer, MLRO, Internal Auditor (`payments.view`) | Any stored payment, or any uploaded pacs.008 file (**Translate a message**, nothing stored), shown field by field in plain language; download the original XML or a readable PDF. Every view and download is audited. |
-| Prepare an outgoing payment | Payments Officer (`payments.initiate`) | From the customer's signed payment order: debit account, beneficiary, IBAN/account, BIC, charges. Builds the pacs.008.001.08 draft. **No money moves.** |
-| Release it (send money out) | Head of Operations (`payments.approve`), never the person who prepared it | Customer debited, ledger Dr 2010 customer deposits / Cr 1030 nostro, final XML written to the SWIFT outbox (`SWIFT_OUTBOX_DIR`). |
-| Transmit | Payments Officer (`payments.initiate`) | Loads the outbox file into the bank's SWIFT interface and records the SWIFT reference. There is no live SWIFT connection in this system. |
-| Import an incoming payment | Payments Officer (`payments.receive`) | Upload the pacs.008 received through SWIFT. Refused if it is not addressed to our BIC (`BANK_BIC`); a payment can never be imported twice. The beneficiary account is matched by account number or IBAN. **No money moves.** |
-| Credit the customer | Payments Officer requests (`payments.receive`), Head of Operations approves (`payments.approve`) | Customer credited, ledger Dr 1030 nostro / Cr 2010 customer deposits. |
+| pacs.008 customer credit transfer | Customer payment, serial or with cover | Payment to credit to a customer |
+| pacs.009 bank transfer / COV | Bank-to-bank transfer from a nostro; cover for a COVE pacs.008 | Bank transfer to book to GL; cover matched to its pacs.008 by UETR |
+| pacs.002 status report | ACCC after crediting; RJCT when we decline | Updates our payment (ACCC completes it, RJCT leads to a refund) |
+| pacs.004 return | Return of an incoming payment (debits the customer if already credited) | Return of our payment: refund the customer the returned amount |
+| camt.056 / camt.029 recall | Recall our payment / answer a recall (refuse) | Recall of a payment we received / answer to our recall |
+| camt.053 / camt.054 statement | – | Nostro statement, auto-matched to payments, reconciliation |
 
-Released and credited payments appear in the customer's mobile history and statements as *Outgoing/Incoming payment (SWIFT)*,
-`"performed_by": "Bank payments department (SWIFT)"`, and on the teller's account view. Uploaded XML is parsed with DTDs and
-entities refused. Set `BANK_BIC` (placeholder `MAROBIBI`) and `BANK_NAME` in the environment before real use.
+Any of these files can be read in plain language (**Translate a message**, nothing stored), and every stored payment
+and message can be downloaded as XML or as a readable PDF. Views and downloads are audited.
+
+**Who does what**
+
+| Step | Who (permission) |
+|---|---|
+| Translate, read, download | Payments Officer, Head of Operations, Treasury Dealer, Compliance Officer, MLRO, Finance Officer, CFO, Internal Auditor (`payments.view`) |
+| Prepare outgoing customer payments, record transmission, recall | Payments Officer (`payments.initiate`) |
+| Import incoming files, request credits, decline, return, refund, refuse recalls | Payments Officer (`payments.receive`) |
+| Prepare bank-to-bank transfers (pacs.009) | Treasury Dealer (`payments.bank_transfer`) |
+| Release outgoing, approve credits, returns, refunds, bookings | Head of Operations (`payments.approve`), never the maker |
+| Nostro / vostro correspondent accounts | Head of Operations, CFO (`payments.correspondents`) |
+| Reconcile nostro statements | Payments Officer, Finance Officer (`payments.reconcile`); charges booked through a manual journal approved by the CFO |
+| Sanctions review of held payments | Compliance Officer, MLRO (`aml.investigate`), never the maker |
+| Sanctions lists (add, CSV import) | Compliance Officer, MLRO (`sanctions.manage`) |
+
+**Controls.** Every beneficiary and payer is screened against the sanctions lists (similar spellings and word order
+included) and the high-risk countries (`HIGH_RISK_COUNTRIES`); a possible match holds the payment for compliance,
+and a confirmed match blocks it and opens an AML alert. A payment identical to one from the last 48 hours needs an
+explicit "not a duplicate" confirmation. Releases after the currency cut-off (`SWIFT_CUTOFFS`, bank local time) or on a
+weekend/holiday (`BANK_HOLIDAYS`) take the next business day as value date. Cover payments are credited only once the
+cover has arrived. Nothing moves money without a second person.
+
+**Ledger.** Outgoing: Dr 2010 customer deposits / Cr the nostro of the bank we instruct. Incoming: Dr the vostro of the
+sending bank (INDA), or our nostro with them or with the cover bank (INGA, COVE) / Cr 2010. Set up the correspondent
+accounts (each mirrored by its own GL account) under **Payments → Correspondent accounts**; without one, 1030 nostro
+and 2040 due-to-banks are used. Payments appear in the customer's mobile history and statements.
+
+Set in `.envs/.env.local` before real use: `BANK_BIC` (placeholder `MAROBIBI`), `BANK_NAME`, `SWIFT_OUTBOX_DIR`,
+`SWIFT_FILE_FORMAT` (`requestpayload`, or `document` if your interface adds the header), `SWIFT_CUTOFF_USD`/`_EUR`,
+`BANK_HOLIDAYS`, `HIGH_RISK_COUNTRIES`, `TIME_ZONE` (default Africa/Bujumbura).
 
 ## FRS coverage (Marov Bank Functional Requirements Specification)
 
@@ -126,10 +158,10 @@ entities refused. Set `BANK_BIC` (placeholder `MAROBIBI`) and `BANK_NAME` in the
 | Teller, tills, vault (8) | Built for tills and cash operations (open/close, counted vs expected, variance). Vault and inter-till transfers not built |
 | General ledger (12) | Built – chart of accounts, journals, manual journal with approval, reversal, trial balance |
 | Audit (17) | Built – hash chain, verify, export |
-| Payments / ISO 20022 | Built for SWIFT pacs.008: outgoing (maker/checker release, outbox file), incoming (import, credit with approval), plain-language translation. No live SWIFT link, no pacs.002/004/009, camt or clearing |
+| Payments / ISO 20022 | Built – pacs.008, pacs.009 (core and COV), pacs.002, pacs.004, camt.056/029, camt.053/054 with nostro reconciliation, sanctions screening, cut-offs. No live SWIFT link (outbox files), no local clearing (ACH/RTGS) |
 | Mobile banking | Built – banker-linked accounts, full history incl. teller operations, transfers, cards. No cash in or out |
 
-**Not built** (outside this delivery): payment status reports, returns and cover messages (pacs.002/004/009), camt statements, local clearing, a live SWIFT connection, lending and credit workflows, treasury and FX,
+**Not built** (outside this delivery): local clearing (ACH / RTGS), a live SWIFT connection, lending and credit workflows, treasury and FX,
 bank reconciliation and EOD batch, corporate accounts and mandates, MFA for staff, risk register, regulatory reporting
 packs, vault management. Treat this as a secure base to extend, not a complete bank.
 

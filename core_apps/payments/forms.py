@@ -52,6 +52,8 @@ class OutgoingPaymentForm(forms.Form):
                                     help_text="Required for a cover payment. Leave empty to pay the beneficiary bank "
                                               "directly.")
     confirm_identity = forms.BooleanField(label="I checked the customer's signed instruction and signature")
+    confirm_not_duplicate = forms.BooleanField(required=False, label="I confirm this is not a duplicate",
+                                               help_text="Only needed when the system warns of a possible duplicate.")
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -270,3 +272,19 @@ class CorrespondentForm(forms.ModelForm):
         if not bic:
             raise forms.ValidationError("Enter the bank's BIC.")
         return bic
+
+
+
+class SanctionsEntryForm(forms.Form):
+    name = forms.CharField(max_length=200)
+    aliases = forms.CharField(required=False, widget=forms.Textarea(attrs={"rows": 2}), help_text="Separate with ;")
+    country = forms.CharField(max_length=2, required=False)
+    source = forms.CharField(max_length=60, initial="UN Security Council")
+    list_ref = forms.CharField(max_length=60, required=False, label="Reference on the list")
+
+
+class SanctionsImportForm(forms.Form):
+    file = forms.FileField(label="CSV file", help_text="Columns: name, aliases (separated by ;), country, source, "
+                                                         "reference. First row is the header.")
+    replace_source = forms.BooleanField(required=False, label="Deactivate the existing entries of the sources in "
+                                                              "this file first (full list refresh)")

@@ -14,6 +14,7 @@ Every step writes an audit event; money moves only on approval by a different pe
 import hashlib
 import uuid
 from dataclasses import dataclass, field, replace
+from datetime import timedelta
 from decimal import Decimal
 from pathlib import Path
 
@@ -30,6 +31,7 @@ from core_apps.ledger import services as ledger
 from core_apps.ledger.models import Journal
 from core_apps.transactions import services as money
 
+from . import controls
 from . import iso20022 as iso
 from .iso20022 import cancellation, common, pacs002, pacs004, pacs008, pacs009, statements
 from .models import CorrespondentAccount, NostroStatement, Payment, StatementEntry, SwiftMessage
@@ -41,6 +43,10 @@ M = SwiftMessage
 class PaymentError(BankingError):
     default_detail = "The payment could not be processed."
     default_code = "payment_error"
+
+
+class DuplicateSuspected(PaymentError):
+    default_code = "duplicate_suspected"
 
 
 def _sha(xml: str) -> str:
@@ -160,7 +166,8 @@ def prepare_outgoing(*, maker, account: BankAccount, amount: Decimal, creditor_n
                      creditor_bic: str, creditor_country: str, creditor_address: str = "", correspondent_bic: str = "",
                      charge_bearer: str = "SHAR", remittance_info: str = "", end_to_end_id: str = "",
                      purpose: str = "", customer_instruction_ref: str = "", settlement: str = "INDA",
-                     correspondent: CorrespondentAccount | None = None, request=None) -> Payment:
+                     correspondent: CorrespondentAccount | None = None, allow_duplicate: bool = False,
+                     request=None) -> Payment:
     """Maker step. Nothing is debited yet; the draft message is shown to the approver.
 
     settlement INDA (serial): the pacs.008 goes to our correspondent (if given) or straight to the beneficiary bank.
@@ -171,6 +178,15 @@ def prepare_outgoing(*, maker, account: BankAccount, amount: Decimal, creditor_n
         correspondent_bic = correspondent.bic
     if settlement == "COVE" and correspondent is None:
         raise PaymentError("A cover payment needs the nostro account that will send the cover.")
+    if not allow_duplicate:
+        since = timezone.now() - timedelta(hours=settings.PAYMENT_DUPLICATE_WINDOW_HOURS)
+        twin = Payment.objects.filter(
+            direction=Payment.Direction.OUTGOING, account=account, amount=amount,
+            creditor_account__in={creditor_account, iso.normalise_iban(creditor_account)}, created_at__gte=since,
+        ).exclude(status__in=[S.REJECTED, S.FAILED]).first()
+        if twin is not None:
+            raise DuplicateSuspected(f"Possible duplicate of {twin.reference} ({twin.created_at:%Y-%m-%d %H:%M}): same "
+                                     "account, beneficiary account and amount. Confirm it is not a duplicate to go on.")
     if not account.is_active:
         raise PaymentError(f"Account {account.account_number} is {account.status}.")
     if account.balance < amount:
@@ -186,7 +202,7 @@ def prepare_outgoing(*, maker, account: BankAccount, amount: Decimal, creditor_n
         instructed_agent_bic=creditor_bic if settlement == "COVE" else (correspondent_bic or creditor_bic),
         instructing_agent_bic=settings.BANK_BIC, remittance_info=remittance_info, account=account,
         customer_instruction_ref=customer_instruction_ref, created_by=maker, settlement_method=settlement,
-        correspondent=correspondent,
+        correspondent=correspondent, creditor_country=creditor_country, debtor_country=account.customer.country or "",
     )
     payment.instruction_id = payment.reference
     extra = {"creditor_address": [l for l in creditor_address.splitlines() if l.strip()][:3],
@@ -195,24 +211,106 @@ def prepare_outgoing(*, maker, account: BankAccount, amount: Decimal, creditor_n
                             **extra)
     payment.xml = iso.build(msg).decode("utf-8")
     payment.xml_sha256 = _sha(payment.xml)
+    payment.details = {"creditor_address": extra["creditor_address"], "correspondent_bic": correspondent_bic,
+                       "purpose": purpose}
     payment.save()
+    audit(request, "payment_prepared", actor=maker, object_type="payment", object_id=str(payment.pk),
+          reference=payment.reference, detail=f"out {amount} {account.currency} {account.account_number} -> "
+                                              f"{creditor_bic} {payment.creditor_account}")
+    if screen_payment(payment, request=request):
+        payment.status = S.ON_HOLD
+        payment.save(update_fields=["status", "updated_at"])
+        return payment
+    _request_release(payment, maker=maker, request=request)
+    return payment
+
+
+def _request_release(payment: Payment, *, maker, request=None):
+    extra = payment.details or {}
+    settlement = payment.settlement_method or "INDA"
     req = approvals.create_request(
-        kind="swift_release", maker=maker, request=request, amount=amount, currency=account.currency,
-        summary=f"SWIFT pacs.008 {amount} {account.currency} from {account.account_number} to {creditor_name} "
-                f"({creditor_bic})",
-        payload={"payment": payment.reference, "from_account": account.account_number,
-                 "payer": account.customer.full_name, "beneficiary": creditor_name,
-                 "beneficiary_account": payment.creditor_account, "beneficiary_bank": creditor_bic,
-                 "sent_to_bank": payment.instructed_agent_bic, "charges": charge_bearer,
-                 "settlement": settlement + (f" (cover via {correspondent.bic})" if settlement == "COVE" else ""),
-                 "message_to_beneficiary": remittance_info, "customer_instruction": customer_instruction_ref,
-                 "uetr": payment.uetr, **extra},
+        kind="swift_release", maker=maker, request=request, amount=payment.amount, currency=payment.currency,
+        summary=f"SWIFT pacs.008 {payment.amount} {payment.currency} from {payment.debtor_account} to "
+                f"{payment.creditor_name} ({payment.creditor_agent_bic})",
+        payload={"payment": payment.reference, "from_account": payment.debtor_account, "payer": payment.debtor_name,
+                 "beneficiary": payment.creditor_name, "beneficiary_account": payment.creditor_account,
+                 "beneficiary_bank": payment.creditor_agent_bic, "beneficiary_country": payment.creditor_country,
+                 "sent_to_bank": payment.instructed_agent_bic, "charges": payment.charge_bearer,
+                 "settlement": settlement + (f" (cover via {payment.correspondent.bic})" if settlement == "COVE" else ""),
+                 "message_to_beneficiary": payment.remittance_info,
+                 "customer_instruction": payment.customer_instruction_ref, "uetr": payment.uetr,
+                 "sanctions_screening": payment.get_screening_status_display(), **extra},
     )
     payment.approval_reference = req.reference
     payment.save(update_fields=["approval_reference", "updated_at"])
-    audit(request, "payment_prepared", actor=maker, object_type="payment", object_id=str(payment.pk),
-          reference=payment.reference, detail=f"out {amount} {account.currency} {account.account_number} -> "
-                                              f"{creditor_bic} {payment.creditor_account}; {req.reference}")
+    return req
+
+
+# ------------------------------------------------------------------ sanctions screening
+def screen_payment(payment: Payment, *, request=None) -> bool:
+    """Screen the other party; True if the payment must wait for compliance."""
+    if payment.direction == Payment.Direction.OUTGOING:
+        names = [payment.creditor_name]
+        countries = [payment.creditor_country, payment.creditor_agent_bic[4:6]]
+    else:
+        names = [payment.debtor_name]
+        countries = [payment.debtor_country, payment.debtor_agent_bic[4:6], payment.instructing_agent_bic[4:6]]
+    hits = controls.screen(names, countries)
+    payment.screening_hits = hits
+    payment.screening_status = Payment.Screening.HIT if hits else Payment.Screening.CLEAR
+    payment.save(update_fields=["screening_hits", "screening_status", "updated_at"])
+    if hits:
+        audit(request, "payment_screening_hit", object_type="payment", object_id=str(payment.pk),
+              reference=payment.reference, detail="; ".join(
+                  f"{h['value']} ~ {h.get('listed', '')} ({h['list']}, {h['score']})" for h in hits)[:255])
+    return bool(hits)
+
+
+def require_screening_ok(payment: Payment) -> None:
+    if payment.screening_status == Payment.Screening.HIT:
+        raise PaymentError("This payment is held: a possible sanctions match is waiting for compliance review.")
+    if payment.screening_status == Payment.Screening.BLOCKED:
+        raise PaymentError("Compliance blocked this payment (sanctions match). It cannot be released or credited.")
+
+
+@transaction.atomic
+def decide_screening(payment: Payment, *, user, clear: bool, note: str, request=None) -> Payment:
+    """Compliance decision on a possible match. Clear: the payment continues. Block: it stops and an AML alert
+    is opened for the MLRO."""
+    payment = Payment.objects.select_for_update().get(pk=payment.pk)
+    if payment.screening_status != Payment.Screening.HIT:
+        raise PaymentError("This payment is not waiting for a screening decision.")
+    if payment.created_by_id == user.pk:
+        raise PaymentError("You prepared or imported this payment: another person must decide (segregation of duties).")
+    if not note.strip():
+        raise PaymentError("Write the reason for your decision.")
+    payment.screening_decided_by, payment.screening_decided_at = user, timezone.now()
+    payment.screening_note = note.strip()[:255]
+    if clear:
+        payment.screening_status = Payment.Screening.CLEARED
+        payment.save()
+        if payment.status == S.ON_HOLD:
+            payment.status = S.PENDING_RELEASE
+            payment.save(update_fields=["status", "updated_at"])
+            _request_release(payment, maker=payment.created_by, request=request)
+    else:
+        from core_apps.aml.models import AMLAlert
+
+        payment.screening_status = Payment.Screening.BLOCKED
+        if payment.status == S.ON_HOLD:
+            payment.status, payment.note = S.REJECTED, "Blocked by compliance: sanctions match. Nothing was debited."
+        else:
+            payment.note = "Blocked by compliance: do not credit. Decline or return it (reason RR04)."
+        payment.save()
+        alert = AMLAlert.objects.create(
+            scenario="sanctions_match", risk_score=95,
+            summary=f"Sanctions match on {payment.get_direction_display().lower()} payment {payment.reference}"[:255],
+            details={"payment": payment.reference, "amount": str(payment.amount), "currency": payment.currency,
+                     "hits": payment.screening_hits, "decision": payment.screening_note})
+        payment.note = (payment.note + f" AML alert {alert.reference}.")[:255]
+        payment.save(update_fields=["note", "updated_at"])
+    audit(request, "payment_screening_decided", actor=user, object_type="payment", object_id=str(payment.pk),
+          reference=payment.reference, detail=f"{'cleared' if clear else 'blocked'}: {payment.screening_note}")
     return payment
 
 
@@ -222,6 +320,7 @@ def execute_release(req, checker, request):
         reference=req.payload["payment"])
     if payment.status != S.PENDING_RELEASE:
         raise PaymentError(f"Payment {payment.reference} is {payment.get_status_display().lower()}.")
+    require_screening_ok(payment)
     correspondent, gl = outgoing_settlement(payment)
     if payment.kind == Payment.Kind.BANK:
         return _release_bank_transfer(payment, req, checker, request, gl)
@@ -233,8 +332,8 @@ def execute_release(req, checker, request):
     )
     # Re-issue with today's value date and creation time; the identifiers (MsgId, UETR) are unchanged.
     msg = iso.parse(payment.xml)
-    final = replace(msg, created_at=_now_iso(),
-                    transactions=[replace(msg.transactions[0], settlement_date=timezone.localdate())])
+    final = replace(msg, created_at=_now_iso(), transactions=[
+        replace(msg.transactions[0], settlement_date=controls.value_date(payment.currency))])
     payment.xml = iso.build(final).decode("utf-8")
     payment.xml_sha256 = _sha(payment.xml)
     payment.settlement_date = final.transactions[0].settlement_date
@@ -271,7 +370,7 @@ def _release_bank_transfer(payment, req, checker, request, nostro_gl):
         lines=[(payment.gl_account, payment.amount, 0, f"Bank transfer {payment.reference}"),
                (nostro_gl, 0, payment.amount, f"Nostro {payment.instructed_agent_bic}")])
     msg_id = payment.message_id
-    payment.settlement_date = timezone.localdate()
+    payment.settlement_date = controls.value_date(payment.currency)
     doc = pacs009.build_document(pacs009.Pacs009(message_id=msg_id, created_at=_now_iso(), transactions=[
         pacs009.FITransfer(instruction_id=payment.reference, end_to_end_id=payment.end_to_end_id, uetr=payment.uetr,
                            amount=payment.amount, currency=payment.currency, settlement_date=payment.settlement_date,
@@ -464,6 +563,12 @@ def _import_pacs008(d, *, maker, data, filename, request) -> ImportResult:
             audit(request, "payment_import_duplicate", actor=maker, success=False, object_type="payment",
                   reference=msg.message_id[:40], failure_reason=f"Already imported: {label}")
             continue
+        payment.debtor_country = (tx.debtor.country or "")[:2]
+        payment.save(update_fields=["debtor_country"])
+        if screen_payment(payment, request=request):
+            payment.note = ("Possible sanctions match: a compliance officer must review it before crediting. "
+                            + payment.note).strip()[:255]
+            payment.save(update_fields=["note"])
         if payment.settlement_method == "COVE":
             _match_waiting_cover(payment, request=request, maker=maker)
         result.payments.append(payment)
@@ -657,6 +762,7 @@ def request_booking(payment: Payment, *, maker, gl_account: str, request=None) -
         raise PaymentError("This transfer is not waiting to be booked.")
     if gl_account == ledger.DEPOSITS or not ChartAccount.objects.filter(code=gl_account, is_active=True).exists():
         raise PaymentError("Choose an active GL account other than customer deposits.")
+    require_screening_ok(payment)
     _, settlement_gl = incoming_settlement(payment)
     req = approvals.create_request(
         kind="swift_credit", maker=maker, request=request, amount=payment.amount, currency=payment.currency,
@@ -677,6 +783,7 @@ def request_credit(payment: Payment, *, maker, account: BankAccount, request=Non
     if payment.direction != Payment.Direction.INCOMING or payment.kind != Payment.Kind.CUSTOMER \
             or payment.status not in (S.RECEIVED, S.FAILED, S.REJECTED):
         raise PaymentError("This payment is not waiting to be credited.")
+    require_screening_ok(payment)
     if payment.settlement_method == "COVE" and not payment.cover_received:
         raise PaymentError("This payment is settled by cover and the pacs.009 cover has not arrived: the money is "
                            "not on our nostro yet. Import the cover first.")
@@ -717,6 +824,7 @@ def _status_report_for(payment: Payment, *, status: str, user, reason_code: str 
 
 def execute_credit(req, checker, request):
     payment = Payment.objects.select_for_update().get(reference=req.payload["payment"])
+    require_screening_ok(payment)
     correspondent, settlement_gl = incoming_settlement(payment)
     if payment.kind == Payment.Kind.BANK and payment.status == S.PENDING_CREDIT:
         journal = ledger.post_journal(

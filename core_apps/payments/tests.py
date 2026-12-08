@@ -836,3 +836,110 @@ class NostroReconciliationTests(PaymentsBase):
             "file": SimpleUploadedFile("s.xml", camt053([("25.00", "DBIT", "X", "", "Charges")])), "as": "html"})
         self.assertContains(res, "Closing booked balance")
         self.assertContains(res, "Charges")
+
+
+from datetime import datetime as _dt  # noqa: E402
+from zoneinfo import ZoneInfo  # noqa: E402
+
+from core_apps.aml.models import AMLAlert  # noqa: E402
+
+from . import controls  # noqa: E402
+from .models import SanctionsEntry  # noqa: E402
+
+
+class ControlsUnitTests(BankingTestCase):
+    def test_name_similarity(self):
+        self.assertEqual(controls.similarity("KIM JONG-UN", "Kim Jong Un"), 1.0)
+        self.assertEqual(controls.similarity("Un Kim Jong", "Kim Jong Un"), 1.0)
+        self.assertGreaterEqual(controls.similarity("Osama Bin Ladin", "Usama bin Laden"), 0.8)
+        self.assertLess(controls.similarity("ACME Ltd", "Kim Jong Un"), 0.5)
+        self.assertEqual(controls.similarity("Société Générale SA", "SOCIETE GENERALE"), 1.0)
+
+    @override_settings(SWIFT_CUTOFFS={"USD": "16:00"}, BANK_HOLIDAYS=["2026-12-25"])
+    def test_value_dates(self):
+        tz = ZoneInfo("Africa/Bujumbura")
+        self.assertEqual(controls.value_date("USD", _dt(2026, 12, 9, 10, 0, tzinfo=tz)), date(2026, 12, 9))
+        self.assertEqual(controls.value_date("USD", _dt(2026, 12, 9, 16, 30, tzinfo=tz)), date(2026, 12, 10))
+        self.assertEqual(controls.value_date("USD", _dt(2026, 12, 11, 17, 0, tzinfo=tz)), date(2026, 12, 14))  # Fri
+        self.assertEqual(controls.value_date("USD", _dt(2026, 12, 24, 18, 0, tzinfo=tz)), date(2026, 12, 28))  # Xmas
+        self.assertEqual(controls.value_date("USD", _dt(2026, 12, 12, 9, 0, tzinfo=tz)), date(2026, 12, 14))  # Sat
+
+
+class ScreeningAndDuplicateTests(PaymentsBase):
+    def setUp(self):
+        super().setUp()
+        self.compliance = staff_user("compliance_officer", branch=self.ho)
+        SanctionsEntry.objects.create(name="Kim Jong Un", aliases="KIM Jong-Un;Kim Jung Un", country="KP",
+                                      source="UN Security Council", list_ref="KPi.033", added_by=self.compliance)
+
+    def decide(self, payment, decision, note="Checked passport"):
+        self.login(self.compliance)
+        self.client.post(reverse("payments:screening"), {"payment": payment.reference, "decision": decision,
+                                                         "note": note})
+        payment.refresh_from_db()
+
+    def test_sanctioned_beneficiary_is_held_then_cleared_and_released(self):
+        payment = self.prepare(creditor_name="KIM JONG-UN")
+        self.assertEqual((payment.status, payment.screening_status), (Payment.Status.ON_HOLD, "hit"))
+        self.assertEqual(payment.approval_reference, "")
+        self.assertFalse(ApprovalRequest.objects.exists())
+        self.decide(payment, "clear", "Different person: date of birth differs")
+        self.assertEqual((payment.status, payment.screening_status), (Payment.Status.PENDING_RELEASE, "cleared"))
+        req = ApprovalRequest.objects.get()
+        self.assertEqual(req.maker, self.officer)  # the officer stays the maker
+        self.approve(payment)
+        self.assertEqual(payment.status, Payment.Status.RELEASED)
+
+    def test_blocked_payment_stops_and_opens_aml_alert(self):
+        payment = self.prepare(creditor_name="Kim Jong Un")
+        self.decide(payment, "block", "Confirmed match")
+        self.assertEqual((payment.status, payment.screening_status), (Payment.Status.REJECTED, "blocked"))
+        alert = AMLAlert.objects.get(scenario="sanctions_match")
+        self.assertEqual(alert.details["payment"], payment.reference)
+        self.acct.refresh_from_db()
+        self.assertEqual(self.acct.balance, Decimal("1000.00"))
+
+    def test_high_risk_country_is_held(self):
+        payment = self.prepare(creditor_country="KP")
+        self.assertEqual(payment.status, Payment.Status.ON_HOLD)
+        self.assertEqual(payment.screening_hits[0]["type"], "country")
+
+    def test_maker_cannot_decide_own_payment(self):
+        from . import services
+        payment = self.prepare(creditor_name="Kim Jong Un")
+        with self.assertRaisesMessage(services.PaymentError, "segregation"):
+            services.decide_screening(payment, user=self.officer, clear=True, note="x")
+        self.login(self.officer)
+        self.assertEqual(self.client.get(reverse("payments:screening")).status_code, 403)
+
+    def test_incoming_from_sanctioned_payer_cannot_be_credited(self):
+        xml = incoming_xml(account=self.acct.account_number).replace(b"Hans Muller GmbH", b"Kim Jong Un")
+        self.upload(xml)
+        payment = Payment.objects.get(direction="in")
+        self.assertEqual(payment.screening_status, "hit")
+        self.client.post(reverse("payments:credit", kwargs={"reference": payment.reference}),
+                         {"account_number": self.acct.account_number, "confirm_name": "on"})
+        payment.refresh_from_db()
+        self.assertEqual(payment.status, Payment.Status.RECEIVED)
+        self.decide(payment, "block", "Confirmed")
+        self.login(self.officer)
+        self.client.post(reverse("payments:decline", kwargs={"reference": payment.reference}), {"reason_code": "RR04"})
+        payment.refresh_from_db()
+        self.assertEqual(payment.status, Payment.Status.DECLINED)
+
+    def test_duplicate_needs_confirmation(self):
+        self.prepare()
+        res = self.client.post(reverse("payments:new"), self.outgoing_data())
+        self.assertIn("confirm_not_duplicate", res.context["form"].errors)
+        self.assertEqual(Payment.objects.count(), 1)
+        self.client.post(reverse("payments:new"), self.outgoing_data(confirm_not_duplicate="on"))
+        self.assertEqual(Payment.objects.count(), 2)
+
+    def test_sanctions_list_import_and_roles(self):
+        self.login(self.compliance)
+        csv_data = b"name,aliases,country,source,reference\nIvan Example,I. Example;Ivan Exampl,RU,OFAC SDN,SDN-1\n"
+        self.client.post(reverse("payments:sanctions"), {"action": "import",
+                                                         "file": SimpleUploadedFile("l.csv", csv_data)})
+        self.assertTrue(SanctionsEntry.objects.filter(name="Ivan Example", source="OFAC SDN").exists())
+        self.login(self.officer)
+        self.assertEqual(self.client.get(reverse("payments:sanctions")).status_code, 403)

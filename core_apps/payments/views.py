@@ -186,13 +186,19 @@ def new_outgoing(request):
                 correspondent_bic=d["correspondent_bic"], charge_bearer=d["charge_bearer"],
                 remittance_info=d["remittance_info"], end_to_end_id=d["end_to_end_id"], purpose=d["purpose"],
                 customer_instruction_ref=d["customer_instruction_ref"], settlement=d["settlement"],
-                correspondent=d["nostro"], request=request)
+                correspondent=d["nostro"], allow_duplicate=d["confirm_not_duplicate"], request=request)
+        except services.DuplicateSuspected as exc:
+            form.add_error("confirm_not_duplicate", str(exc.detail))
         except BankingError as exc:
             form.add_error(None, str(exc.detail))
         else:
-            messages.success(request, f"Payment {payment.reference} prepared and sent for release approval "
-                                      f"({payment.approval_reference}). Nothing is debited until a different, "
-                                      "authorised person approves it.")
+            if payment.status == S.ON_HOLD:
+                messages.warning(request, f"Payment {payment.reference} is held: the beneficiary is a possible "
+                                          "sanctions match. Compliance must review it before it can be released.")
+            else:
+                messages.success(request, f"Payment {payment.reference} prepared and sent for release approval "
+                                          f"({payment.approval_reference}). Nothing is debited until a different, "
+                                          "authorised person approves it.")
             return redirect("payments:detail", reference=payment.reference)
     return render(request, "payments/new.html", {"form": form})
 
@@ -496,3 +502,80 @@ def reconcile(request, pk):
 
     return render(request, "payments/reconcile.html", {"corr": corr, "rows": rows, "can": can,
                                                        "gl_choices": _gl_choices(), **data})
+
+
+
+# ------------------------------------------------------------------ sanctions screening
+@require_perm("aml.investigate")
+def screening_queue(request):
+    if request.method == "POST":
+        payment = get_object_or_404(Payment, reference=request.POST.get("payment"))
+        try:
+            services.decide_screening(payment, user=request.user, clear=request.POST.get("decision") == "clear",
+                                      note=request.POST.get("note", ""), request=request)
+        except BankingError as exc:
+            messages.error(request, str(exc.detail))
+        else:
+            messages.success(request, f"Decision recorded for {payment.reference}.")
+        return redirect("payments:screening")
+    held = Payment.objects.filter(screening_status=Payment.Screening.HIT).select_related("created_by")
+    decided = Payment.objects.filter(screening_status__in=[Payment.Screening.CLEARED, Payment.Screening.BLOCKED]) \
+        .select_related("screening_decided_by").order_by("-screening_decided_at")[:30]
+    return render(request, "payments/screening.html", {"held": held, "decided": decided})
+
+
+@require_perm("sanctions.manage", "aml.view")
+def sanctions_list(request):
+    import csv
+    import io
+
+    from .forms import SanctionsEntryForm, SanctionsImportForm
+    from .models import SanctionsEntry
+
+    can = has_perm(request.user, "sanctions.manage")
+    form = SanctionsEntryForm(request.POST if request.POST.get("action") == "add" else None)
+    upload = SanctionsImportForm(request.POST if request.POST.get("action") == "import" else None,
+                                 request.FILES if request.POST.get("action") == "import" else None)
+    if request.method == "POST":
+        if not can:
+            return render(request, "portal/forbidden.html", status=403)
+        action = request.POST.get("action")
+        if action == "toggle":
+            entry = get_object_or_404(SanctionsEntry, pk=request.POST.get("entry"))
+            entry.is_active = not entry.is_active
+            entry.save(update_fields=["is_active", "updated_at"])
+            audit(request, "sanctions_entry_toggled", object_type="sanctions", object_id=str(entry.pk),
+                  detail=f"{entry} active={entry.is_active}")
+            return redirect("payments:sanctions")
+        if action == "add" and form.is_valid():
+            entry = SanctionsEntry.objects.create(added_by=request.user, **{
+                k: (v.upper() if k == "country" else v) for k, v in form.cleaned_data.items()})
+            audit(request, "sanctions_entry_added", object_type="sanctions", object_id=str(entry.pk), detail=str(entry))
+            messages.success(request, f"{entry} added.")
+            return redirect("payments:sanctions")
+        if action == "import" and upload.is_valid():
+            raw = upload.cleaned_data["file"].read(5 * 1024 * 1024 + 1)
+            if len(raw) > 5 * 1024 * 1024:
+                messages.error(request, "The file is larger than 5 MB.")
+                return redirect("payments:sanctions")
+            rows = list(csv.reader(io.StringIO(raw.decode("utf-8-sig", errors="replace"))))[1:]
+            rows = [r for r in rows if r and r[0].strip()]
+            sources = {(r[3].strip() if len(r) > 3 else "") or "Imported list" for r in rows}
+            if upload.cleaned_data["replace_source"]:
+                SanctionsEntry.objects.filter(source__in=sources).update(is_active=False)
+            SanctionsEntry.objects.bulk_create([SanctionsEntry(
+                name=r[0].strip()[:200], aliases=(r[1] if len(r) > 1 else "").strip(),
+                country=(r[2] if len(r) > 2 else "").strip().upper()[:2],
+                source=((r[3] if len(r) > 3 else "").strip() or "Imported list")[:60],
+                list_ref=(r[4] if len(r) > 4 else "").strip()[:60], added_by=request.user) for r in rows])
+            audit(request, "sanctions_list_imported", object_type="sanctions",
+                  detail=f"{len(rows)} entries from {upload.cleaned_data['file'].name}"[:255])
+            messages.success(request, f"{len(rows)} entries imported.")
+            return redirect("payments:sanctions")
+    q = request.GET.get("q", "").strip()
+    qs = SanctionsEntry.objects.all()
+    if q:
+        qs = qs.filter(Q(name__icontains=q) | Q(aliases__icontains=q) | Q(list_ref__icontains=q))
+    page = Paginator(qs, 50).get_page(request.GET.get("page"))
+    return render(request, "payments/sanctions.html", {"page": page, "q": q, "form": form, "upload": upload,
+                                                       "can": can, "active": SanctionsEntry.objects.filter(is_active=True).count()})

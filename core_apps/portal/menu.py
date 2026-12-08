@@ -32,6 +32,8 @@ MENU = [
      ("payments.view", "payments.correspondents")),
     ("Payments", "Translate a message", "payments:translate", "file-text", ("payments.view",)),
     ("Compliance", "AML alerts", "aml:list", "alert", ("aml.view",)),
+    ("Compliance", "Payment screening", "payments:screening", "shield-check", ("aml.investigate",)),
+    ("Compliance", "Sanctions lists", "payments:sanctions", "lock", ("sanctions.manage", "aml.view")),
     ("Finance", "Chart of accounts", "ledger:chart", "book", ("gl.view",)),
     ("Finance", "Journals", "ledger:journals", "file-text", ("gl.view",)),
     ("Finance", "New manual journal", "ledger:journal_new", "plus", ("gl.journal_create",)),

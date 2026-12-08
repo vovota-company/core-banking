@@ -7,6 +7,9 @@
 <div class="row"><a class="btn secondary" href="{% url 'payments:xml' reference=payment.reference %}">{% icon "download" 16 %} Download XML</a>
 <a class="btn secondary" href="{% url 'payments:pdf' reference=payment.reference %}">{% icon "file-text" 16 %} Download readable PDF</a></div></div>
 {% if payment.note %}<div class="alert info">{{ payment.note }}</div>{% endif %}
+{% if payment.screening_status == "hit" or payment.screening_status == "blocked" or payment.screening_status == "cleared" %}<div class="alert {% if payment.screening_status == 'cleared' %}info{% else %}error{% endif %}"><b>Sanctions screening: {{ payment.get_screening_status_display }}.</b>
+{% for h in payment.screening_hits %} {% if h.type == "country" %}High-risk country {{ h.value }}.{% else %}"{{ h.value }}" looks like "{{ h.listed }}" ({{ h.list }} {{ h.ref }}, score {{ h.score }}).{% endif %}{% endfor %}
+{% if payment.screening_note %} Decision by {{ payment.screening_decided_by.email }}: {{ payment.screening_note }}{% endif %}</div>{% endif %}
 <div class="grid">
 <div class="card"><h2>Processing</h2><dl class="kv">
   <dt>Our customer account</dt><dd class="mono">{% if payment.account %}{{ payment.account.account_number }} · {{ payment.account.customer.full_name }} ({{ payment.account.currency }}){% else %}not matched{% endif %}</dd>
@@ -50,6 +53,7 @@
   {% with form=transmit_form %}{% include "portal/_form_fields.html" %}{% endwith %}
   <button class="btn" type="submit">{% icon "check" 16 %} Record as sent</button></form>
 {% elif payment.status == "return_pending" %}<div class="alert info">Waiting for a Head of Operations to approve the return.</div>
+{% elif payment.status == "on_hold" %}<div class="alert info">Held until a compliance officer reviews the possible sanctions match. Nothing has been debited.</div>
 {% elif payment.status == "pending_release" %}<div class="alert info">Waiting for a Head of Operations to release it. Nothing has been debited yet.</div>
 {% elif payment.status == "released" %}<div class="alert info">Released and debited. A Payments Officer loads the XML into the SWIFT interface and records it as sent.</div>
 {% elif payment.status == "pending_credit" %}<div class="alert info">Waiting for a Head of Operations to approve the credit.</div>
