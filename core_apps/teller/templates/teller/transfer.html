@@ -1,0 +1,22 @@
+{% extends "teller/base.html" %}
+{% block title %}Transfer{% endblock %}
+{% block content %}
+<h1>Transfer between accounts</h1>
+<div class="grid">
+  <div class="card">
+    <form method="post" data-once>
+      {% csrf_token %}
+      {% include "teller/_form_fields.html" %}
+      <button class="btn" type="submit">Post transfer</button>
+    </form>
+    <small style="margin-top:12px">Both accounts must be active and in the same currency. The customer must authorise the transfer from the source account.</small>
+  </div>
+  <div>
+    {% if source %}{% include "teller/_account_card.html" with acct=source title="From (debited)" %}{% endif %}
+    {% if destination %}{% include "teller/_account_card.html" with acct=destination title="To (credited)" %}{% endif %}
+    {% if not source and not destination %}
+      <div class="card"><h2>Accounts</h2><p class="muted">Holder names and balances appear here after you enter valid account numbers and submit.</p></div>
+    {% endif %}
+  </div>
+</div>
+{% endblock %}

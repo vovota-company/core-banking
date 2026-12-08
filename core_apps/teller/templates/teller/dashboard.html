@@ -1,0 +1,56 @@
+{% extends "teller/base.html" %}{% load portal_tags %}
+{% block title %}Dashboard{% endblock %}
+{% block content %}
+<h1>Good day, {{ user.first_name|default:user.email }}</h1>
+{% if session %}<div class="alert success">Till <b class="mono">{{ session.reference }}</b> is open since {{ session.opened_at|date:"H:i" }}. <a href="{% url 'teller:till' %}">Count &amp; close</a></div>
+{% else %}<div class="alert warning">Your till is closed. <a href="{% url 'teller:till' %}"><b>Open your till</b></a> before handling cash.</div>{% endif %}
+
+<div class="grid">
+  <div class="card">
+    <h2>Find a customer or account</h2>
+    <form method="get" action="{% url 'teller:search' %}">
+      <div class="field"><input type="text" name="q" placeholder="Account no., name, phone or email" autofocus></div>
+      <button class="btn" type="submit">Search</button>
+    </form>
+  </div>
+  <div class="card">
+    <h2>Trace a reference</h2>
+    <form method="get" action="{% url 'teller:trace' %}">
+      <div class="field"><input type="text" name="reference" placeholder="TXN… or AUD…" class="mono"></div>
+      <button class="btn secondary" type="submit">Trace</button>
+    </form>
+  </div>
+</div>
+
+<div class="card">
+  <h2>My counter position today</h2>
+  {% if cash_rows %}
+  <table>
+    <tr><th>Currency</th><th class="num">Transactions</th><th class="num">Cash in (deposits)</th><th class="num">Cash out (withdrawals)</th><th class="num">Net cash in till</th><th class="num">Transfers</th></tr>
+    {% for r in cash_rows %}
+    <tr><td>{{ r.currency }}</td><td class="num">{{ r.count }}</td><td class="num">{{ r.deposits|floatformat:2 }}</td>
+        <td class="num">{{ r.withdrawals|floatformat:2 }}</td><td class="num"><b>{{ r.net_cash|floatformat:2 }}</b></td>
+        <td class="num">{{ r.transfers|floatformat:2 }}</td></tr>
+    {% endfor %}
+  </table>
+  <small>Use this to balance your cash drawer at close of day.</small>
+  {% else %}<p class="muted">No transactions posted yet today.</p>{% endif %}
+</div>
+
+<div class="card">
+  <h2>My recent activity</h2>
+  {% if recent %}
+  <table>
+    <tr><th>Time</th><th>Action</th><th>Account</th><th class="num">Amount</th><th>Reference</th><th>Result</th></tr>
+    {% for a in recent %}
+    <tr>
+      <td>{{ a.created_at|date:"H:i:s" }}</td><td>{{ a.get_action_display }}</td><td class="mono">{{ a.account_number }}</td>
+      <td class="num">{% if a.amount %}{{ a.amount|floatformat:2 }} {{ a.currency }}{% endif %}</td>
+      <td class="mono">{% if a.transaction_reference %}<a href="{% url 'teller:receipt' reference=a.transaction_reference %}">{{ a.transaction_reference }}</a>{% else %}{{ a.audit_ref }}{% endif %}</td>
+      <td>{% if a.success %}<span class="pill ok">OK</span>{% else %}<span class="pill failed">Failed</span>{% endif %}</td>
+    </tr>
+    {% endfor %}
+  </table>
+  {% else %}<p class="muted">Nothing yet.</p>{% endif %}
+</div>
+{% endblock %}

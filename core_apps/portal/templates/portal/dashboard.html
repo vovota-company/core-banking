@@ -1,0 +1,23 @@
+{% extends "portal/base.html" %}{% load portal_tags %}
+{% block title %}Dashboard{% endblock %}
+{% block content %}
+<h1>Good day, {{ request.user.first_name|default:request.user.email }}</h1>
+<p class="sub">{{ request.user.get_role_display }}{% if request.user.branch %} · {{ request.user.branch.name }}{% endif %}. You only see the work your role is authorised to do.</p>
+
+<div class="stats">
+  {% for w in widgets %}
+  <div class="stat{% if w.bad %} bad{% endif %}">
+    <div class="t">{% icon w.icon 16 %} {{ w.title }}</div>
+    <div class="v">{{ w.value }}</div>
+    {% if w.url %}<a href="{{ w.url }}">{{ w.label }} →</a>{% endif %}
+  </div>
+  {% endfor %}
+</div>
+
+{% if actions %}
+<h2>Quick actions</h2>
+<div class="quick">
+  {% for label, url, icon_name in actions %}<a href="{{ url }}">{% icon icon_name 20 %} {{ label }}</a>{% endfor %}
+</div>
+{% endif %}
+{% endblock %}

@@ -1,0 +1,6 @@
+{% extends "portal/base.html" %}{% load portal_tags %}
+{% block title %}Open account{% endblock %}
+{% block content %}
+<h1>Request new account</h1><p class="sub">For {{ customer.full_name }}. A different person must approve before it is created.</p>
+<div class="card" style="max-width:520px"><form method="post" data-once>{% csrf_token %}{% include "portal/_form_fields.html" %}<button class="btn" type="submit">Submit for approval</button></form></div>
+{% endblock %}

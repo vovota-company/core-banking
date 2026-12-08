@@ -1,0 +1,34 @@
+{% extends "teller/base.html" %}
+{% block title %}Find account{% endblock %}
+{% block content %}
+<h1>Find account</h1>
+<div class="card">
+  <form method="get" class="row">
+    <input type="text" name="q" value="{{ q }}" placeholder="Account number, customer name, phone or email" style="flex:1;min-width:260px" autofocus>
+    <button class="btn" type="submit">Search</button>
+  </form>
+  {% if error %}<div class="err" style="margin-top:8px">{{ error }}</div>{% endif %}
+  <small>Searches are recorded in the audit journal.</small>
+</div>
+
+{% if q and not error %}
+<div class="card">
+  <h2>{{ results|length }} result{{ results|length|pluralize }}</h2>
+  {% if results %}
+  <table>
+    <tr><th>Account</th><th>Holder</th><th>Type</th><th>Status</th><th class="num">Balance</th><th></th></tr>
+    {% for a in results %}
+    <tr>
+      <td class="mono">{{ a.account_number }}</td>
+      <td>{{ a.owner.full_name|default:a.owner.email }}<br><small>{{ a.owner.phone_number }} {{ a.owner.email }}</small></td>
+      <td>{{ a.get_account_type_display }} · {{ a.currency }}</td>
+      <td><span class="pill {{ a.status }}">{{ a.get_status_display }}</span></td>
+      <td class="num">{{ a.balance|floatformat:2 }}</td>
+      <td><a class="btn secondary" href="{% url 'teller:account' account_id=a.pk %}">Open</a></td>
+    </tr>
+    {% endfor %}
+  </table>
+  {% else %}<p class="muted">No matching accounts.</p>{% endif %}
+</div>
+{% endif %}
+{% endblock %}

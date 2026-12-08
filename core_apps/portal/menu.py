@@ -1,0 +1,49 @@
+"""Sidebar definition. An item is rendered only if the user holds one of its permissions."""
+
+from django.urls import reverse
+
+from .rbac import has_any
+
+APPROVER_PERMS = ("teller.approve", "accounts.approve", "gl.journal_approve")
+
+# (section, label, url name, icon, any-of permissions)  - empty perms = every staff member
+MENU = [
+    ("Overview", "Dashboard", "portal:dashboard", "home", ()),
+    ("Work queue", "Approval inbox", "approvals:inbox", "inbox", APPROVER_PERMS),
+    ("Work queue", "My requests", "approvals:mine", "clipboard", ()),
+    ("Customers", "Customers", "customers:list", "users", ("customers.view",)),
+    ("Customers", "Capture customer", "customers:capture", "user-plus", ("customers.capture",)),
+    ("Customers", "KYC queue", "customers:kyc_queue", "shield-check", ("kyc.review", "kyc.approve")),
+    ("Branch & teller", "My till", "teller:till", "landmark", ("teller.session",)),
+    ("Branch & teller", "Find account", "teller:search", "search", ("teller.session", "accounts.view")),
+    ("Branch & teller", "Cash deposit", "teller:deposit", "arrow-down", ("teller.cash",)),
+    ("Branch & teller", "Cash withdrawal", "teller:withdraw", "arrow-up", ("teller.cash",)),
+    ("Branch & teller", "Transfer", "teller:transfer", "transfer", ("teller.transfer",)),
+    ("Branch & teller", "Trace reference", "teller:trace", "link", ("teller.session", "teller.journal_all")),
+    ("Branch & teller", "Teller journal", "teller:journal", "file-text", ("teller.session", "teller.journal_all")),
+    ("Branch & teller", "Till review", "teller:till_review", "banknote", ("teller.tills_review",)),
+    ("Compliance", "AML alerts", "aml:list", "alert", ("aml.view",)),
+    ("Finance", "Chart of accounts", "ledger:chart", "book", ("gl.view",)),
+    ("Finance", "Journals", "ledger:journals", "file-text", ("gl.view",)),
+    ("Finance", "New manual journal", "ledger:journal_new", "plus", ("gl.journal_create",)),
+    ("Finance", "Trial balance", "ledger:trial_balance", "scale", ("gl.view",)),
+    ("Oversight", "Audit trail", "portal:audit", "eye", ("audit.view",)),
+    ("Oversight", "Access matrix", "portal:matrix", "lock", ("security.matrix",)),
+    ("Oversight", "Staff users", "portal:users", "key", ("users.manage",)),
+]
+
+
+def build_menu(user, path: str):
+    sections, order = {}, []
+    for section, label, url_name, icon, perms in MENU:
+        if perms and not has_any(user, *perms):
+            continue
+        url = reverse(url_name)
+        if section not in sections:
+            sections[section] = []
+            order.append(section)
+        sections[section].append({
+            "label": label, "url": url, "icon": icon, "name": url_name,
+            "active": path == url or (url.count("/") > 3 and path.startswith(url)),
+        })
+    return [{"title": s, "items": sections[s]} for s in order]

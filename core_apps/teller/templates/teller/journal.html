@@ -1,0 +1,46 @@
+{% extends "teller/base.html" %}
+{% block title %}Journal{% endblock %}
+{% block content %}
+<h1>Audit journal {% if supervisor %}<span class="pill">all tellers</span>{% else %}<span class="pill">my activity</span>{% endif %}</h1>
+<div class="card noprint">
+  <form method="get">
+    <div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px">
+      {% for field in form %}
+        {% if field.name != "teller" or supervisor %}
+        <div class="field" style="margin:0"><label for="{{ field.id_for_label }}">{{ field.label }}</label>{{ field }}
+          {% for e in field.errors %}<div class="err">{{ e }}</div>{% endfor %}</div>
+        {% endif %}
+      {% endfor %}
+    </div>
+    <div class="row" style="margin-top:12px">
+      <button class="btn" type="submit">Filter</button>
+      <a class="btn secondary" href="{% url 'teller:journal' %}">Reset</a>
+      <a class="btn secondary" href="?{{ querystring }}{% if querystring %}&{% endif %}export=csv">Export CSV</a>
+    </div>
+  </form>
+</div>
+
+<div class="card">
+  <table>
+    <tr><th>Audit ref</th><th>Time (UTC)</th>{% if supervisor %}<th>Teller</th>{% endif %}<th>Action</th><th>Account</th><th class="num">Amount</th><th>TXN ref</th><th>ID doc</th><th>Result</th></tr>
+    {% for a in page %}
+    <tr>
+      <td class="mono"><a href="{% url 'teller:trace' %}?reference={{ a.audit_ref }}">{{ a.audit_ref }}</a></td>
+      <td>{{ a.created_at|date:"Y-m-d H:i:s" }}</td>
+      {% if supervisor %}<td>{{ a.teller_email }}</td>{% endif %}
+      <td>{{ a.get_action_display }}{% if a.detail %}<br><small>{{ a.detail }}</small>{% endif %}</td>
+      <td class="mono">{{ a.account_number }}{% if a.counterparty_account_number %} → {{ a.counterparty_account_number }}{% endif %}</td>
+      <td class="num">{% if a.amount %}{{ a.amount|floatformat:2 }} {{ a.currency }}{% endif %}</td>
+      <td class="mono">{% if a.transaction_reference %}<a href="{% url 'teller:receipt' reference=a.transaction_reference %}">{{ a.transaction_reference }}</a>{% endif %}</td>
+      <td>{{ a.customer_id_ref }}</td>
+      <td>{% if a.success %}<span class="pill ok">OK</span>{% else %}<span class="pill failed">Failed</span><br><small>{{ a.failure_reason }}</small>{% endif %}</td>
+    </tr>
+    {% empty %}<tr><td colspan="9" class="muted">No records match.</td></tr>{% endfor %}
+  </table>
+  <div class="row noprint" style="margin-top:12px">
+    {% if page.has_previous %}<a class="btn secondary" href="?{{ querystring }}{% if querystring %}&{% endif %}page={{ page.previous_page_number }}">← Newer</a>{% endif %}
+    <span class="muted">Page {{ page.number }} of {{ page.paginator.num_pages }} · {{ page.paginator.count }} record{{ page.paginator.count|pluralize }}</span>
+    {% if page.has_next %}<a class="btn secondary" href="?{{ querystring }}{% if querystring %}&{% endif %}page={{ page.next_page_number }}">Older →</a>{% endif %}
+  </div>
+</div>
+{% endblock %}

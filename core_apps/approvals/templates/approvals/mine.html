@@ -1,0 +1,16 @@
+{% extends "portal/base.html" %}{% load portal_tags %}
+{% block title %}My requests{% endblock %}
+{% block content %}
+<h1>My requests</h1>
+<p class="sub">Requests you submitted for approval and what happened to them.</p>
+<div class="card"><div class="table-wrap"><table>
+  <tr><th>Reference</th><th>Type</th><th>Summary</th><th class="num">Amount</th><th>Status</th><th>Decided by</th><th>Result</th></tr>
+  {% for r in items %}
+  <tr><td class="mono"><a href="{% url 'approvals:detail' reference=r.reference %}">{{ r.reference }}</a></td>
+    <td>{{ r.kind|kind_label }}</td><td>{{ r.summary }}</td>
+    <td class="num">{% if r.amount %}{{ r.amount|floatformat:2 }} {{ r.currency }}{% endif %}</td>
+    <td><span class="pill {{ r.status }}">{{ r.get_status_display }}</span></td>
+    <td>{{ r.checker.email|default:"—" }}</td><td class="mono">{{ r.result_reference|default:"—" }}</td></tr>
+  {% empty %}<tr><td colspan="7" class="empty">You have not submitted any requests.</td></tr>{% endfor %}
+</table></div></div>
+{% endblock %}

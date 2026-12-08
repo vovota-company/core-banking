@@ -1,0 +1,19 @@
+{% extends "portal/base.html" %}{% load portal_tags %}
+{% block title %}{{ customer.full_name }}{% endblock %}
+{% block content %}
+<h1>{{ customer.full_name|default:customer.email }}</h1><p class="sub">{{ customer.email }} · {{ customer.phone_number|default:"no phone" }}</p>
+<div class="grid">
+<div class="card"><h2>KYC</h2>
+{% for c in cases %}<div style="margin-bottom:12px"><a class="mono" href="{% if request.user|can_any:'kyc.review,kyc.approve,customers.capture' %}{% url 'customers:kyc_detail' reference=c.reference %}{% else %}#{% endif %}">{{ c.reference }}</a>
+<span class="pill {{ c.status }}">{{ c.get_status_display }}</span>{% if c.risk_rating %} <span class="pill {{ c.risk_rating }}">{{ c.get_risk_rating_display }} risk</span>{% endif %}
+{% if c.next_review_date %}<br><small>Next review {{ c.next_review_date }}</small>{% endif %}</div>
+{% empty %}<p class="muted">No KYC case.</p>{% endfor %}
+{% if case and case.is_valid and request.user|can:"accounts.open_request" %}<a class="btn" href="{% url 'customers:account_open' pk=customer.pk %}">{% icon "plus" 16 %} Request new account</a>{% endif %}
+</div>
+{% if accounts is not None %}
+<div class="card"><h2>Accounts</h2><table><tr><th>Account</th><th>Type</th><th>Status</th><th class="num">Balance</th><th></th></tr>
+{% for a in accounts %}<tr><td class="mono">{{ a.account_number }}</td><td>{{ a.get_account_type_display }} · {{ a.currency }}</td><td><span class="pill {{ a.status }}">{{ a.get_status_display }}</span></td>
+<td class="num">{{ a.balance|floatformat:2 }}</td><td>{% if request.user|can:"accounts.restrict_request" %}<a class="btn secondary sm" href="{% url 'customers:account_status' pk=a.pk %}">Status</a>{% endif %}</td></tr>
+{% empty %}<tr><td colspan="5" class="empty">No accounts.</td></tr>{% endfor %}</table></div>{% endif %}
+</div>
+{% endblock %}

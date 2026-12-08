@@ -1,0 +1,31 @@
+{% extends "portal/base.html" %}{% load portal_tags %}
+{% block title %}{{ req.reference }}{% endblock %}
+{% block content %}
+<h1>{{ req.reference }} <span class="pill {{ req.status }}">{{ req.get_status_display }}</span></h1>
+<p class="sub">{{ kind.label|default:req.kind }}</p>
+<div class="grid">
+<div class="card"><h2>Request</h2><dl class="kv">
+  <dt>Summary</dt><dd>{{ req.summary }}</dd>
+  {% if req.amount %}<dt>Amount</dt><dd class="big">{{ req.amount|floatformat:2 }} {{ req.currency }}</dd>{% endif %}
+  <dt>Requested by</dt><dd>{{ req.maker.full_name|default:req.maker.email }} ({{ req.maker.get_role_display }})</dd>
+  <dt>Branch</dt><dd>{{ req.branch.name|default:"—" }}</dd>
+  <dt>Submitted</dt><dd>{{ req.created_at|date:"Y-m-d H:i:s" }} UTC</dd>
+  {% for k, v in req.payload.items %}{% if k != "lines" %}<dt>{{ k|title }}</dt><dd>{{ v }}</dd>{% endif %}{% endfor %}
+</dl>
+{% if req.payload.lines %}<h2 style="margin-top:16px">Journal lines</h2><table><tr><th>Account</th><th class="num">Debit</th><th class="num">Credit</th><th>Memo</th></tr>
+{% for l in req.payload.lines %}<tr><td class="mono">{{ l.account }}</td><td class="num">{{ l.debit }}</td><td class="num">{{ l.credit }}</td><td>{{ l.memo }}</td></tr>{% endfor %}</table>{% endif %}
+</div>
+<div class="card"><h2>Decision</h2>
+{% if req.status != "pending" %}
+  <dl class="kv"><dt>Decided by</dt><dd>{{ req.checker.email|default:"—" }}</dd><dt>Decided at</dt><dd>{{ req.decided_at|date:"Y-m-d H:i:s" }}</dd>
+  <dt>Comment</dt><dd>{{ req.decision_comment|default:"—" }}</dd><dt>Result</dt><dd class="mono">{{ req.result_reference|default:"—" }}</dd>
+  {% if req.failure_reason %}<dt>Failure</dt><dd style="color:var(--bad)">{{ req.failure_reason }}</dd>{% endif %}</dl>
+{% elif can_decide %}
+  <form method="post" action="{% url 'approvals:decide' reference=req.reference %}" data-once>{% csrf_token %}
+    <div class="field"><label for="c">Comment</label><textarea id="c" name="comment" rows="3" maxlength="500" placeholder="Required when rejecting"></textarea></div>
+    <div class="row"><button class="btn green" name="decision" value="approve" type="submit">{% icon "check" 16 %} Approve</button>
+    <button class="btn danger" name="decision" value="reject" type="submit">{% icon "x" 16 %} Reject</button></div>
+  </form>
+{% else %}<div class="alert info">{{ why|default:"You cannot decide this request." }}</div>{% endif %}
+</div></div>
+{% endblock %}

@@ -1,0 +1,14 @@
+{% extends "portal/base.html" %}{% load portal_tags %}
+{% block title %}Manual journal{% endblock %}
+{% block content %}
+<h1>Manual journal</h1><p class="sub">Debits must equal credits. Submitted for approval by a different person; nothing posts until approved.</p>
+<div class="card"><form method="post" data-once>{% csrf_token %}
+{% if form.non_field_errors %}<div class="alert error">{% for e in form.non_field_errors %}<div>{{ e }}</div>{% endfor %}</div>{% endif %}
+<div class="grid" style="grid-template-columns:2fr 1fr 2fr">
+<div class="field"><label>Description</label>{{ form.description }}{{ form.description.errors }}</div>
+<div class="field"><label>Currency</label>{{ form.currency }}</div>
+<div class="field"><label>Supporting document ref</label>{{ form.document_ref }}{{ form.document_ref.errors }}</div></div>
+<div class="table-wrap"><table><tr><th>Account</th><th>Debit</th><th>Credit</th><th>Memo</th></tr>
+{% for r in form.line_rows %}<tr><td>{{ r.account }}</td><td>{{ r.debit }}</td><td>{{ r.credit }}</td><td>{{ r.memo }}</td></tr>{% endfor %}</table></div>
+<div class="row" style="margin-top:14px"><button class="btn" type="submit">Submit for approval</button><a class="btn secondary" href="{% url 'ledger:journals' %}">Cancel</a></div></form></div>
+{% endblock %}

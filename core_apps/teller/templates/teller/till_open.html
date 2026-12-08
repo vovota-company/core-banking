@@ -1,0 +1,9 @@
+{% extends "teller/base.html" %}{% load portal_tags %}
+{% block title %}Open till{% endblock %}
+{% block content %}
+<h1>Open your till</h1><p class="sub">You must open a till session with an opening float before handling any cash.</p>
+<div class="grid"><div class="card"><form method="post" data-once>{% csrf_token %}{% include "portal/_form_fields.html" %}<button class="btn" type="submit">{% icon "banknote" 16 %} Open till</button></form></div>
+<div class="card"><h2>Recent sessions</h2><table><tr><th>Session</th><th>Opened</th><th>Status</th><th>Variance</th></tr>
+{% for s in history %}<tr><td class="mono">{{ s.reference }}</td><td>{{ s.opened_at|date:"Y-m-d H:i" }}</td><td><span class="pill {{ s.status }}">{{ s.get_status_display }}</span></td><td>{% if s.has_variance %}<span class="pill failed">{{ s.variance }}</span>{% else %}—{% endif %}</td></tr>
+{% empty %}<tr><td colspan="4" class="empty">No previous sessions.</td></tr>{% endfor %}</table></div></div>
+{% endblock %}

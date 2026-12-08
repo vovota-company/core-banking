@@ -1,0 +1,18 @@
+{% extends "portal/base.html" %}{% load portal_tags %}
+{% block title %}{{ alert.reference }}{% endblock %}
+{% block content %}
+<h1>{{ alert.reference }} <span class="pill {{ alert.status }}">{{ alert.get_status_display }}</span></h1><p class="sub">{{ alert.summary }}</p>
+<div class="grid"><div class="card"><h2>Alert</h2><dl class="kv"><dt>Scenario</dt><dd>{{ alert.scenario }}</dd><dt>Risk score</dt><dd>{{ alert.risk_score }}</dd>
+<dt>Customer</dt><dd>{{ alert.customer.full_name|default:"—" }}</dd><dt>Assigned to</dt><dd>{{ alert.assigned_to.email|default:"—" }}</dd>
+{% for k, v in alert.details.items %}<dt>{{ k|title }}</dt><dd>{{ v }}</dd>{% endfor %}
+{% if alert.closure_rationale %}<dt>Rationale</dt><dd>{{ alert.closure_rationale }}</dd>{% endif %}{% if alert.report_reference %}<dt>STR reference</dt><dd class="mono">{{ alert.report_reference }}</dd>{% endif %}</dl>
+{% if can_assign %}<form method="post" action="{% url 'aml:assign' reference=alert.reference %}">{% csrf_token %}<button class="btn" type="submit">Assign to me</button></form>{% endif %}</div>
+<div class="card"><h2>Investigation notes</h2>{% for n in notes %}<p><b>{{ n.author.email }}</b> <small style="display:inline">{{ n.created_at|date:"Y-m-d H:i" }}</small><br>{{ n.text }}</p>{% empty %}<p class="muted">No notes yet.</p>{% endfor %}
+{% if can_work %}<form method="post" action="{% url 'aml:note' reference=alert.reference %}">{% csrf_token %}<div class="field"><textarea name="text" rows="3" maxlength="2000" required></textarea></div>
+<div class="row"><button class="btn secondary" type="submit">Add note</button>
+<button class="btn" type="submit" formaction="{% url 'aml:escalate' reference=alert.reference %}">Escalate to MLRO</button>
+<button class="btn danger" type="submit" formaction="{% url 'aml:close' reference=alert.reference %}">Close (no action)</button></div></form>{% endif %}</div></div>
+{% if can_decide %}<div class="card"><h2>MLRO decision</h2><form method="post" action="{% url 'aml:decide' reference=alert.reference %}" data-once>{% csrf_token %}
+<div class="field"><label>Rationale</label><textarea name="text" rows="3" maxlength="1000" required></textarea></div>
+<div class="row"><button class="btn danger" name="decision" value="report" type="submit">File suspicious transaction report</button><button class="btn secondary" name="decision" value="close" type="submit">Close, no report</button></div></form></div>{% endif %}
+{% endblock %}

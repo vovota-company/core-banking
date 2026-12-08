@@ -1,0 +1,28 @@
+{% extends "teller/base.html" %}
+{% block title %}{{ cfg.title }}{% endblock %}
+{% block content %}
+<h1>{{ cfg.title }}</h1>
+<div class="grid">
+  <div class="card">
+    <form method="post" data-once>
+      {% csrf_token %}
+      {% include "teller/_form_fields.html" %}
+      <button class="btn{% if kind == 'withdraw' %} danger{% endif %}" type="submit">{{ cfg.button }}</button>
+    </form>
+    <small style="margin-top:12px">
+      {% if kind == "withdraw" %}Withdrawals always need the customer's ID document number.
+      {% else %}ID document number is required for large deposits.{% endif %}
+      {% if kind == "withdraw" %}Withdrawals of {{ threshold }} or more need a supervisor's approval first. {% endif %}A receipt reference is created when you post.
+    </small>
+  </div>
+  <div>
+    {% if account %}
+      {% include "teller/_account_card.html" with acct=account title="Account being used" %}
+    {% else %}
+      <div class="card"><h2>Account</h2><p class="muted">Enter a 10-digit account number and submit, or
+      <a href="{% url 'teller:search' %}">search for the customer</a> and use the buttons on the account page.
+      The account holder and balance are shown here so you can check them against the customer.</p></div>
+    {% endif %}
+  </div>
+</div>
+{% endblock %}

@@ -1,0 +1,15 @@
+{% extends "portal/base.html" %}{% load portal_tags %}
+{% block title %}Customers{% endblock %}
+{% block content %}
+<div class="row" style="justify-content:space-between"><div><h1>Customers</h1><p class="sub">Search by name, email, phone or ID number.</p></div>
+{% if request.user|can:"customers.capture" %}<a class="btn" href="{% url 'customers:capture' %}">{% icon "user-plus" 16 %} Onboard customer</a>{% endif %}</div>
+<div class="card"><form method="get" class="row" style="margin-bottom:14px"><input type="text" name="q" value="{{ q }}" placeholder="Search" style="max-width:360px"><button class="btn secondary" type="submit">Search</button></form>
+<div class="table-wrap"><table><tr><th>Customer</th><th>Phone</th><th>KYC</th><th></th></tr>
+{% for c in page %}<tr><td>{{ c.full_name|default:c.email }}<br><small>{{ c.email }}</small></td><td>{{ c.phone_number|default:"—" }}</td>
+<td>{% if c.kyc %}<span class="pill {{ c.kyc.status }}">{{ c.kyc.get_status_display }}</span>{% else %}<span class="pill">No case</span>{% endif %}</td>
+<td><a class="btn secondary sm" href="{% url 'customers:detail' pk=c.pk %}">Open</a></td></tr>
+{% empty %}<tr><td colspan="4" class="empty">No customers found.</td></tr>{% endfor %}</table></div>
+<div class="row" style="margin-top:12px">{% if page.has_previous %}<a class="btn secondary sm" href="?q={{ q }}&page={{ page.previous_page_number }}">← Prev</a>{% endif %}
+<span class="muted">Page {{ page.number }} of {{ page.paginator.num_pages }}</span>
+{% if page.has_next %}<a class="btn secondary sm" href="?q={{ q }}&page={{ page.next_page_number }}">Next →</a>{% endif %}</div></div>
+{% endblock %}

@@ -1,0 +1,12 @@
+{% extends "portal/base.html" %}{% load portal_tags %}
+{% block title %}Trial balance{% endblock %}
+{% block content %}
+<h1>Trial balance</h1><p class="sub">{% if as_of %}As of {{ as_of }}{% else %}Current{% endif %}</p>
+<div class="card noprint"><form method="get" class="row">{{ form.as_p }}<button class="btn secondary" type="submit">Apply</button> <button class="btn secondary" type="button" onclick="window.print()">{% icon "download" 16 %} Print</button></form></div>
+<div class="card"><div class="table-wrap"><table><tr><th>Code</th><th>Account</th><th>Cur</th><th class="num">Debit</th><th class="num">Credit</th></tr>
+{% for r in rows %}<tr><td class="mono">{{ r.code }}</td><td>{{ r.name }}</td><td>{{ r.currency }}</td><td class="num">{{ r.debit|floatformat:2 }}</td><td class="num">{{ r.credit|floatformat:2 }}</td></tr>
+{% empty %}<tr><td colspan="5" class="empty">No postings yet.</td></tr>{% endfor %}
+{% for cur, t in totals.items %}<tr><th colspan="3">Total {{ cur }} {% if t.balanced %}<span class="pill ok">balanced</span>{% else %}<span class="pill failed">OUT OF BALANCE</span>{% endif %}</th><th class="num">{{ t.debit|floatformat:2 }}</th><th class="num">{{ t.credit|floatformat:2 }}</th></tr>{% endfor %}</table></div></div>
+<div class="card"><h2>Sub-ledger reconciliation</h2><table><tr><th>Cur</th><th class="num">Customer accounts</th><th class="num">GL deposits</th><th class="num">Difference</th><th></th></tr>
+{% for r in recon %}<tr><td>{{ r.currency }}</td><td class="num">{{ r.subledger|floatformat:2 }}</td><td class="num">{{ r.gl|floatformat:2 }}</td><td class="num">{{ r.difference|floatformat:2 }}</td><td>{% if r.ok %}<span class="pill ok">Reconciled</span>{% else %}<span class="pill failed">Break</span>{% endif %}</td></tr>{% empty %}<tr><td colspan="5" class="empty">Nothing to reconcile.</td></tr>{% endfor %}</table></div>
+{% endblock %}

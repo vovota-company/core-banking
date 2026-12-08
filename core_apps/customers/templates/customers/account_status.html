@@ -1,0 +1,6 @@
+{% extends "portal/base.html" %}{% load portal_tags %}
+{% block title %}Account status{% endblock %}
+{% block content %}
+<h1>Change account status</h1><p class="sub"><span class="mono">{{ account.account_number }}</span> · currently <span class="pill {{ account.status }}">{{ account.get_status_display }}</span>. Needs approval by a second person.</p>
+<div class="card" style="max-width:560px"><form method="post" data-once>{% csrf_token %}{% include "portal/_form_fields.html" %}<button class="btn" type="submit">Submit for approval</button></form></div>
+{% endblock %}

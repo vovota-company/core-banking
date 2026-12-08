@@ -1,0 +1,8 @@
+{% extends "portal/base.html" %}{% load portal_tags %}
+{% block title %}Chart of accounts{% endblock %}
+{% block content %}
+<h1>Chart of accounts</h1><p class="sub">General-ledger accounts with current balances by currency.</p>
+<div class="card"><div class="table-wrap"><table><tr><th>Code</th><th>Name</th><th>Category</th><th>Balances (debit − credit)</th></tr>
+{% for a in accounts %}<tr><td class="mono">{{ a.code }}</td><td>{{ a.name }}{% if a.is_system %} <span class="pill">system</span>{% endif %}</td><td>{{ a.get_category_display }}</td>
+<td class="mono">{% for cur, bal in balances|dict_get:a.code %}{{ cur }} {{ bal|floatformat:2 }}{% if not forloop.last %}<br>{% endif %}{% empty %}—{% endfor %}</td></tr>{% endfor %}</table></div></div>
+{% endblock %}

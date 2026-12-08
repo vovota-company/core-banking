@@ -1,0 +1,12 @@
+{% extends "teller/base.html" %}{% load portal_tags %}
+{% block title %}Till review{% endblock %}
+{% block content %}
+<h1>Till sessions</h1><p class="sub">Supervisor review of cash counts and variances.</p>
+<div class="row" style="margin-bottom:14px"><a class="btn {% if not only_variance %}{% else %}secondary{% endif %} sm" href="?">All</a><a class="btn {% if only_variance %}{% else %}secondary{% endif %} sm" href="?variance=1">Variances only</a></div>
+<div class="card"><div class="table-wrap"><table><tr><th>Session</th><th>Teller</th><th>Branch</th><th>Opened</th><th>Closed</th><th>Status</th><th>Expected</th><th>Counted</th><th>Variance</th><th>Note</th></tr>
+{% for s in page %}{% if not only_variance or s.has_variance %}<tr><td class="mono">{{ s.reference }}</td><td>{{ s.teller.email }}</td><td>{{ s.branch.code|default:"—" }}</td><td>{{ s.opened_at|date:"Y-m-d H:i" }}</td><td>{{ s.closed_at|date:"Y-m-d H:i"|default:"—" }}</td>
+<td><span class="pill {{ s.status }}">{{ s.get_status_display }}</span></td><td class="mono">{{ s.expected_cash|default:"—" }}</td><td class="mono">{{ s.counted_cash|default:"—" }}</td>
+<td>{% if s.has_variance %}<span class="pill failed">{{ s.variance }}</span>{% else %}—{% endif %}</td><td>{{ s.close_note }}</td></tr>{% endif %}
+{% empty %}<tr><td colspan="10" class="empty">No sessions.</td></tr>{% endfor %}</table></div>
+<div class="row" style="margin-top:12px">{% if page.has_previous %}<a class="btn secondary sm" href="?page={{ page.previous_page_number }}{% if only_variance %}&variance=1{% endif %}">← Newer</a>{% endif %}{% if page.has_next %}<a class="btn secondary sm" href="?page={{ page.next_page_number }}{% if only_variance %}&variance=1{% endif %}">Older →</a>{% endif %}</div></div>
+{% endblock %}

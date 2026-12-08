@@ -1,0 +1,14 @@
+{% extends "portal/base.html" %}{% load portal_tags %}
+{% block title %}{{ journal.reference }}{% endblock %}
+{% block content %}
+<h1>{{ journal.reference }}</h1><p class="sub">{{ journal.description }}</p>
+{% if reversed_by %}<div class="alert info">Reversed by <a href="{% url 'ledger:journal' reference=reversed_by.reference %}">{{ reversed_by.reference }}</a>.</div>{% endif %}
+{% if journal.reverses %}<div class="alert info">This entry reverses <a href="{% url 'ledger:journal' reference=journal.reverses.reference %}">{{ journal.reverses.reference }}</a>.</div>{% endif %}
+<div class="grid"><div class="card"><dl class="kv"><dt>Source</dt><dd>{{ journal.get_source_display }} {{ journal.source_ref }}</dd><dt>Currency</dt><dd>{{ journal.currency }}</dd>
+<dt>Posting date</dt><dd>{{ journal.posting_date }}</dd><dt>Created by</dt><dd>{{ journal.created_by.email|default:"system" }}</dd><dt>Approved by</dt><dd>{{ journal.approved_by.email|default:"—" }}</dd><dt>Document</dt><dd>{{ journal.document_ref|default:"—" }}</dd></dl></div>
+<div class="card"><table><tr><th>Account</th><th class="num">Debit</th><th class="num">Credit</th><th>Memo</th></tr>
+{% for l in lines %}<tr><td><span class="mono">{{ l.account.code }}</span> {{ l.account.name }}</td><td class="num">{{ l.debit|floatformat:2 }}</td><td class="num">{{ l.credit|floatformat:2 }}</td><td>{{ l.memo }}</td></tr>{% endfor %}
+<tr><th>Total</th><th class="num">{{ total|floatformat:2 }}</th><th class="num">{{ total|floatformat:2 }}</th><th></th></tr></table></div></div>
+{% if journal.source == "manual" and not reversed_by and request.user|can:"gl.journal_create" %}
+<div class="card"><h2>Reverse this journal</h2><form method="post" action="{% url 'ledger:journal_reverse' reference=journal.reference %}" class="row">{% csrf_token %}<input type="text" name="reason" placeholder="Reason (required)" style="max-width:420px" required><button class="btn danger" type="submit">Submit reversal for approval</button></form></div>{% endif %}
+{% endblock %}

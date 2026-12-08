@@ -1,0 +1,14 @@
+{% extends "portal/base.html" %}{% load portal_tags %}
+{% block title %}Access matrix{% endblock %}
+{% block content %}
+<h1>Role & permission matrix</h1>
+<p class="sub">Who may do what. This is the live configuration the system enforces (least privilege, FRS 21–22).</p>
+<div class="card"><div class="table-wrap"><table>
+  <tr><th>Permission</th>{% for code, label in roles %}<th style="writing-mode:vertical-rl;transform:rotate(180deg);white-space:nowrap">{{ label }}</th>{% endfor %}</tr>
+  {% for row in rows %}
+  <tr><td>{{ row.label }}<br><small class="mono">{{ row.code }}</small></td>
+    {% for g in row.grants %}<td style="text-align:center">{% if g %}<span style="color:var(--ok)">{% icon "check" 16 %}</span>{% else %}<span class="muted">·</span>{% endif %}</td>{% endfor %}</tr>
+  {% endfor %}
+</table></div></div>
+<p class="muted" style="font-size:13px">Segregation of duties is enforced in code regardless of this table: nobody can approve their own request, a KYC case they captured or reviewed, or an AML alert they investigated.</p>
+{% endblock %}

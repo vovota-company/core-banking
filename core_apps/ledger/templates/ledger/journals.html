@@ -1,0 +1,12 @@
+{% extends "portal/base.html" %}{% load portal_tags %}
+{% block title %}Journals{% endblock %}
+{% block content %}
+<div class="row" style="justify-content:space-between"><div><h1>Journals</h1><p class="sub">Posted entries are immutable. Corrections are made by reversal.</p></div>
+{% if request.user|can:"gl.journal_create" %}<a class="btn" href="{% url 'ledger:journal_new' %}">{% icon "plus" 16 %} Manual journal</a>{% endif %}</div>
+<div class="card"><form method="get" class="row" style="margin-bottom:14px"><input type="text" name="q" value="{{ q }}" placeholder="Reference or description" style="max-width:300px">
+<select name="source" style="max-width:200px"><option value="">All sources</option>{% for v,l in sources %}<option value="{{ v }}" {% if v == source %}selected{% endif %}>{{ l }}</option>{% endfor %}</select><button class="btn secondary" type="submit">Filter</button></form>
+<div class="table-wrap"><table><tr><th>Journal</th><th>Date</th><th>Source</th><th>Source ref</th><th>Description</th><th>Cur</th></tr>
+{% for j in page %}<tr><td class="mono"><a href="{% url 'ledger:journal' reference=j.reference %}">{{ j.reference }}</a></td><td>{{ j.posting_date }}</td><td>{{ j.get_source_display }}</td><td class="mono">{{ j.source_ref }}</td><td>{{ j.description }}</td><td>{{ j.currency }}</td></tr>
+{% empty %}<tr><td colspan="6" class="empty">No journals.</td></tr>{% endfor %}</table></div>
+<div class="row" style="margin-top:12px">{% if page.has_previous %}<a class="btn secondary sm" href="?q={{ q }}&source={{ source }}&page={{ page.previous_page_number }}">← Newer</a>{% endif %}<span class="muted">Page {{ page.number }} of {{ page.paginator.num_pages }}</span>{% if page.has_next %}<a class="btn secondary sm" href="?q={{ q }}&source={{ source }}&page={{ page.next_page_number }}">Older →</a>{% endif %}</div></div>
+{% endblock %}

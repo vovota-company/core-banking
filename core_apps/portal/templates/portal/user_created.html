@@ -1,0 +1,11 @@
+{% extends "portal/base.html" %}{% load portal_tags %}
+{% block title %}Temporary password{% endblock %}
+{% block content %}
+<h1>{% if reset %}Password reset{% else %}Staff user created{% endif %}</h1>
+<div class="card" style="max-width:560px">
+  <p><b>{{ staff.full_name }}</b> ({{ staff.email }}) · {{ staff.get_role_display }}</p>
+  <div class="alert warning">Give this temporary password to the employee in person. It is shown <b>once</b> and must be changed at first sign-in.</div>
+  <p class="big mono" style="user-select:all">{{ temp_password }}</p>
+  <a class="btn" href="{% url 'portal:users' %}">Back to staff users</a>
+</div>
+{% endblock %}

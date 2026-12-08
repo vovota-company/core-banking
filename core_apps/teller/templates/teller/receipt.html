@@ -1,0 +1,41 @@
+{% extends "teller/base.html" %}
+{% block title %}Receipt {{ txn.reference }}{% endblock %}
+{% block content %}
+<div class="row noprint" style="margin-bottom:14px">
+  <button class="btn" onclick="window.print()">Print receipt</button>
+  <a class="btn secondary" href="{% url 'teller:account' account_id=txn.account_id %}">Back to account</a>
+  <a class="btn secondary" href="{% url 'teller:dashboard' %}">Dashboard</a>
+</div>
+<div class="card">
+  <h1>Transaction receipt</h1>
+  <p class="big mono" style="margin:0 0 4px">{{ txn.reference }}</p>
+  <p class="muted" style="margin-top:0">Quote this reference for any query or audit.</p>
+  <dl class="kv">
+    <dt>Type</dt><dd><span class="pill {{ txn.transaction_type }}">{{ txn.get_transaction_type_display }}</span> via {{ txn.get_channel_display }}</dd>
+    <dt>Status</dt><dd><span class="pill {% if txn.status == 'completed' %}ok{% else %}failed{% endif %}">{{ txn.get_status_display }}</span></dd>
+    <dt>Amount</dt><dd class="big">{{ txn.amount|floatformat:2 }} {{ txn.currency }}</dd>
+    <dt>{% if txn.transaction_type == "transfer" %}From account{% else %}Account{% endif %}</dt>
+    <dd><span class="mono">{{ txn.account.account_number }}</span> — {{ txn.account.owner.full_name|default:txn.account.owner.email }}</dd>
+    {% if txn.counterparty_account %}
+    <dt>To account</dt><dd><span class="mono">{{ txn.counterparty_account.account_number }}</span> — {{ txn.counterparty_account.owner.full_name|default:txn.counterparty_account.owner.email }}</dd>
+    {% endif %}
+    <dt>Balance after</dt><dd>{{ txn.balance_after|floatformat:2 }} {{ txn.currency }} <small style="display:inline">(on {% if txn.transaction_type == "transfer" %}the source{% else %}the{% endif %} account)</small></dd>
+    <dt>Description</dt><dd>{{ txn.description|default:"—" }}</dd>
+    <dt>Posted at (UTC)</dt><dd>{{ txn.created_at|date:"Y-m-d H:i:s" }}</dd>
+    <dt>Posted by</dt><dd>{{ txn.created_by.full_name|default:txn.created_by.email }} ({{ txn.created_by.email }})</dd>
+  </dl>
+</div>
+
+<div class="card">
+  <h2>Audit trail</h2>
+  <table>
+    <tr><th>Audit ref</th><th>Time (UTC)</th><th>Teller</th><th>Action</th><th>Customer ID doc</th><th>Narration</th><th>IP</th></tr>
+    {% for a in actions %}
+    <tr><td class="mono">{{ a.audit_ref }}</td><td>{{ a.created_at|date:"Y-m-d H:i:s" }}</td><td>{{ a.teller_email }}</td>
+        <td>{{ a.get_action_display }}</td><td>{{ a.customer_id_ref|default:"—" }}</td><td>{{ a.narration|default:"—" }}</td><td>{{ a.ip_address|default:"—" }}</td></tr>
+    {% empty %}
+    <tr><td colspan="7" class="muted">No teller audit row (this transaction was not posted from the teller portal).</td></tr>
+    {% endfor %}
+  </table>
+</div>
+{% endblock %}

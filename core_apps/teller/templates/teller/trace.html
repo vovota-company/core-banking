@@ -1,0 +1,43 @@
+{% extends "teller/base.html" %}
+{% block title %}Trace reference{% endblock %}
+{% block content %}
+<h1>Trace a reference</h1>
+<div class="card">
+  <form method="get" class="row">
+    <input type="text" name="reference" value="{{ ref }}" placeholder="TXN… (ledger) or AUD… (audit)" class="mono" style="flex:1;min-width:260px" autofocus>
+    <button class="btn" type="submit">Trace</button>
+  </form>
+  <small>A <b>TXN</b> reference identifies a posted transaction. An <b>AUD</b> reference identifies any teller action, including failed attempts.</small>
+</div>
+
+{% if searched and not txn and not action %}<div class="alert error">No record found for <span class="mono">{{ ref }}</span>.</div>{% endif %}
+
+{% if txn %}
+<div class="card">
+  <h2>Ledger entry <a href="{% url 'teller:receipt' reference=txn.reference %}" class="mono">{{ txn.reference }}</a></h2>
+  <dl class="kv">
+    <dt>Type / channel</dt><dd><span class="pill {{ txn.transaction_type }}">{{ txn.get_transaction_type_display }}</span> · {{ txn.get_channel_display }}</dd>
+    <dt>Amount</dt><dd>{{ txn.amount|floatformat:2 }} {{ txn.currency }}</dd>
+    <dt>Account</dt><dd class="mono">{{ txn.account.account_number }} ({{ txn.account.owner.email }})</dd>
+    {% if txn.counterparty_account %}<dt>To account</dt><dd class="mono">{{ txn.counterparty_account.account_number }} ({{ txn.counterparty_account.owner.email }})</dd>{% endif %}
+    <dt>Posted</dt><dd>{{ txn.created_at|date:"Y-m-d H:i:s" }} UTC by {{ txn.created_by.email|default:"—" }}</dd>
+    <dt>Description</dt><dd>{{ txn.description|default:"—" }}</dd>
+  </dl>
+</div>
+{% endif %}
+
+{% if related %}
+<div class="card">
+  <h2>Teller audit rows</h2>
+  <table>
+    <tr><th>Audit ref</th><th>Time (UTC)</th><th>Teller</th><th>Action</th><th>Result</th><th>Customer ID doc</th><th>Narration / reason</th><th>IP</th></tr>
+    {% for a in related %}
+    <tr><td class="mono">{{ a.audit_ref }}</td><td>{{ a.created_at|date:"Y-m-d H:i:s" }}</td><td>{{ a.teller_email }}</td>
+      <td>{{ a.get_action_display }}</td>
+      <td>{% if a.success %}<span class="pill ok">OK</span>{% else %}<span class="pill failed">Failed</span>{% endif %}</td>
+      <td>{{ a.customer_id_ref|default:"—" }}</td><td>{{ a.failure_reason|default:a.narration|default:a.detail|default:"—" }}</td><td>{{ a.ip_address|default:"—" }}</td></tr>
+    {% endfor %}
+  </table>
+</div>
+{% endif %}
+{% endblock %}

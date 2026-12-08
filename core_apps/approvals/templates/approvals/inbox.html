@@ -1,0 +1,15 @@
+{% extends "portal/base.html" %}{% load portal_tags %}
+{% block title %}Approvals inbox{% endblock %}
+{% block content %}
+<h1>Approvals inbox</h1>
+<p class="sub">Requests waiting for your decision. You never see your own requests here, and only the kinds your role may approve.</p>
+<div class="card"><div class="table-wrap"><table>
+  <tr><th>Reference</th><th>Type</th><th>Summary</th><th class="num">Amount</th><th>Requested by</th><th>Branch</th><th>When</th><th></th></tr>
+  {% for r in items %}
+  <tr><td class="mono">{{ r.reference }}</td><td>{{ r.kind|kind_label }}</td><td>{{ r.summary }}</td>
+    <td class="num">{% if r.amount %}{{ r.amount|floatformat:2 }} {{ r.currency }}{% endif %}</td>
+    <td>{{ r.maker.full_name|default:r.maker.email }}</td><td>{{ r.branch.code|default:"—" }}</td><td>{{ r.created_at|date:"Y-m-d H:i" }}</td>
+    <td><a class="btn sm" href="{% url 'approvals:detail' reference=r.reference %}">Review</a></td></tr>
+  {% empty %}<tr><td colspan="8" class="empty">{% icon "check" 24 %}<br>Nothing waiting for you.</td></tr>{% endfor %}
+</table></div></div>
+{% endblock %}

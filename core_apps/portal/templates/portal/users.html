@@ -1,0 +1,27 @@
+{% extends "portal/base.html" %}{% load portal_tags %}
+{% block title %}Staff users{% endblock %}
+{% block content %}
+<div class="row" style="justify-content:space-between"><div><h1>Staff users</h1><p class="sub">Create, suspend and re-assign employees. Business authority comes only from the role.</p></div>
+<a class="btn" href="{% url 'portal:user_create' %}">{% icon "user-plus" 16 %} New staff user</a></div>
+<div class="card">
+  <form method="get" class="row" style="margin-bottom:14px">
+    <input type="text" name="q" value="{{ q }}" placeholder="Search name or email" style="max-width:300px">
+    <select name="role" style="max-width:240px"><option value="">All roles</option>{% for v,l in roles %}<option value="{{ v }}" {% if v == role %}selected{% endif %}>{{ l }}</option>{% endfor %}</select>
+    <button class="btn secondary" type="submit">Filter</button>
+  </form>
+  <div class="table-wrap"><table>
+    <tr><th>Name</th><th>Role</th><th>Branch</th><th>Status</th><th></th></tr>
+    {% for u in staff %}
+    <tr><td>{{ u.full_name }}<br><small>{{ u.email }}</small></td><td>{{ u.get_role_display }}</td><td>{{ u.branch.code|default:"—" }}</td>
+      <td>{% if u.is_active %}<span class="pill ok">Active</span>{% else %}<span class="pill failed">Suspended</span>{% endif %}{% if u.must_change_password %} <span class="pill warn">temp password</span>{% endif %}</td>
+      <td class="row">
+        {% if u.pk != request.user.pk %}
+        <a class="btn secondary sm" href="{% url 'portal:user_edit' pk=u.pk %}">Role</a>
+        <form method="post" action="{% url 'portal:user_toggle' pk=u.pk %}">{% csrf_token %}<button class="btn secondary sm" type="submit">{% if u.is_active %}Suspend{% else %}Reactivate{% endif %}</button></form>
+        <form method="post" action="{% url 'portal:user_reset' pk=u.pk %}">{% csrf_token %}<button class="btn secondary sm" type="submit">Reset password</button></form>
+        {% endif %}
+      </td></tr>
+    {% empty %}<tr><td colspan="5" class="empty">No staff found.</td></tr>{% endfor %}
+  </table></div>
+</div>
+{% endblock %}

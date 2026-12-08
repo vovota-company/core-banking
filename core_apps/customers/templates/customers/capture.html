@@ -1,0 +1,8 @@
+{% extends "portal/base.html" %}{% load portal_tags %}
+{% block title %}Onboard customer{% endblock %}
+{% block content %}
+<h1>Onboard customer</h1>
+<p class="sub">Capture identity data. The case goes to a KYC analyst for review; you cannot verify your own capture.</p>
+<div class="card" style="max-width:760px"><form method="post" data-once>{% csrf_token %}{% include "portal/_form_fields.html" %}
+<button class="btn" type="submit">{% icon "send" 16 %} Submit for KYC review</button></form></div>
+{% endblock %}

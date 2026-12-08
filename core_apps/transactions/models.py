@@ -1,0 +1,58 @@
+import uuid
+
+from django.conf import settings
+from django.db import models
+from django.db.models import Q
+
+from core_apps.accounts.models import BankAccount
+from core_apps.common.models import TimeStampedModel
+
+
+def generate_reference() -> str:
+    return "TXN" + uuid.uuid4().hex[:16].upper()
+
+
+class Transaction(TimeStampedModel):
+    class Type(models.TextChoices):
+        DEPOSIT = "deposit", "Deposit"
+        WITHDRAWAL = "withdrawal", "Withdrawal"
+        TRANSFER = "transfer", "Transfer"
+
+    class Status(models.TextChoices):
+        COMPLETED = "completed", "Completed"
+        FAILED = "failed", "Failed"
+
+    class Channel(models.TextChoices):
+        ONLINE = "online", "Online banking"
+        TELLER = "teller", "Teller counter"
+
+    reference = models.CharField(max_length=19, unique=True, default=generate_reference, editable=False)
+    transaction_type = models.CharField(max_length=12, choices=Type.choices)
+    status = models.CharField(max_length=10, choices=Status.choices, default=Status.COMPLETED)
+    channel = models.CharField(max_length=10, choices=Channel.choices, default=Channel.ONLINE)
+    amount = models.DecimalField(max_digits=18, decimal_places=2)
+    currency = models.CharField(max_length=3)
+    # The account that was credited (deposit), debited (withdrawal) or debited (transfer source).
+    account = models.ForeignKey(BankAccount, on_delete=models.PROTECT, related_name="transactions")
+    # Transfer destination (credited).
+    counterparty_account = models.ForeignKey(
+        BankAccount, null=True, blank=True, on_delete=models.PROTECT, related_name="incoming_transfers"
+    )
+    balance_after = models.DecimalField(max_digits=18, decimal_places=2, help_text="Balance of `account` afterwards")
+    description = models.CharField(max_length=255, blank=True)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, null=True, on_delete=models.SET_NULL, related_name="transactions_created"
+    )
+
+    class Meta:
+        ordering = ["-created_at"]
+        indexes = [
+            models.Index(fields=["account", "-created_at"]),
+            models.Index(fields=["transaction_type", "status"]),
+        ]
+        constraints = [
+            models.CheckConstraint(condition=Q(amount__gt=0), name="transaction_amount_positive"),
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.reference} {self.transaction_type} {self.amount} {self.currency}"

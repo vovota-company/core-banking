@@ -1,0 +1,141 @@
+{% load portal_tags %}<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex, nofollow">
+  <title>{% block title %}Marov Bank{% endblock %} · Marov Bank</title>
+  <style>
+    :root { --ink:#16212f; --muted:#5d6b7c; --line:#e3e8ef; --bg:#f5f7fa; --card:#fff; --brand:#0f3d5e; --brand2:#1b6a9c;
+            --accent:#14a37f; --ok:#12805c; --bad:#b42318; --warn:#9a6700; --side:#0c2a40; --side-ink:#c9d8e6; }
+    * { box-sizing:border-box; }
+    html { -webkit-text-size-adjust:100%; }
+    body { margin:0; font:15px/1.5 Inter,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif; background:var(--bg); color:var(--ink); }
+    a { color:var(--brand2); text-decoration:none; } a:hover { text-decoration:underline; }
+    .ico { flex:none; vertical-align:-3px; }
+    .shell { display:grid; grid-template-columns:256px 1fr; min-height:100vh; }
+    .side { background:var(--side); color:var(--side-ink); padding:18px 12px; position:sticky; top:0; height:100vh; overflow-y:auto; }
+    .brand { display:flex; gap:10px; align-items:center; color:#fff; font-weight:700; font-size:17px; padding:6px 10px 18px; letter-spacing:.2px; }
+    .brand .logo { width:32px; height:32px; border-radius:9px; background:linear-gradient(135deg,var(--accent),var(--brand2)); display:grid; place-items:center; color:#fff; }
+    .nav-title { font-size:11px; text-transform:uppercase; letter-spacing:.9px; color:#7d96ad; padding:14px 12px 6px; }
+    .nav a { display:flex; align-items:center; gap:11px; padding:9px 12px; border-radius:9px; color:var(--side-ink); font-weight:500; }
+    .nav a:hover { background:rgba(255,255,255,.08); color:#fff; text-decoration:none; }
+    .nav a.active { background:rgba(20,163,127,.18); color:#fff; box-shadow:inset 3px 0 0 var(--accent); }
+    .badge { margin-left:auto; background:var(--accent); color:#fff; font-size:11px; font-weight:700; border-radius:99px; padding:1px 8px; }
+    .topbar { display:flex; align-items:center; justify-content:space-between; gap:12px; padding:12px 28px; background:#fff; border-bottom:1px solid var(--line); position:sticky; top:0; z-index:5; }
+    .who { display:flex; align-items:center; gap:12px; font-size:13px; color:var(--muted); }
+    .who b { color:var(--ink); }
+    .chip { background:#eef3f8; border-radius:99px; padding:2px 10px; font-size:12px; color:var(--brand); font-weight:600; }
+    .who form { margin:0; }
+    .who button { background:none; border:1px solid var(--line); border-radius:8px; padding:6px 10px; cursor:pointer; color:var(--ink); display:flex; gap:6px; align-items:center; font:inherit; font-size:13px; }
+    .who button:hover { background:#f3f6f9; }
+    main { padding:26px 28px 60px; max-width:1180px; width:100%; }
+    h1 { font-size:24px; margin:0 0 4px; letter-spacing:-.2px; } h2 { font-size:16px; margin:0 0 12px; }
+    .sub { color:var(--muted); margin:0 0 22px; }
+    .card { background:var(--card); border:1px solid var(--line); border-radius:14px; padding:20px; margin-bottom:20px; box-shadow:0 1px 2px rgba(16,24,40,.04); }
+    .grid { display:grid; gap:20px; grid-template-columns:repeat(auto-fit,minmax(300px,1fr)); }
+    .stats { display:grid; gap:16px; grid-template-columns:repeat(auto-fit,minmax(215px,1fr)); margin-bottom:22px; }
+    .stat { background:#fff; border:1px solid var(--line); border-radius:14px; padding:16px 18px; display:flex; flex-direction:column; gap:4px; }
+    .stat .t { color:var(--muted); font-size:13px; display:flex; gap:8px; align-items:center; }
+    .stat .v { font-size:28px; font-weight:700; letter-spacing:-.5px; }
+    .stat.bad { border-color:#f0b8b2; background:#fff8f7; } .stat.bad .v { color:var(--bad); }
+    table { width:100%; border-collapse:collapse; font-size:14px; }
+    th, td { text-align:left; padding:10px 12px; border-bottom:1px solid var(--line); vertical-align:top; }
+    th { font-size:12px; text-transform:uppercase; letter-spacing:.5px; color:var(--muted); font-weight:600; background:#fafbfd; }
+    tr:hover td { background:#fbfcfe; }
+    td.num, th.num { text-align:right; font-variant-numeric:tabular-nums; }
+    .table-wrap { overflow-x:auto; }
+    .field { margin-bottom:14px; } label { display:block; font-weight:600; margin-bottom:5px; font-size:14px; }
+    input[type=text],input[type=email],input[type=password],input[type=number],input[type=date],select,textarea {
+      width:100%; padding:10px 12px; border:1px solid #cdd6e1; border-radius:10px; font:inherit; background:#fff; color:var(--ink); }
+    input:focus,select:focus,textarea:focus { outline:2px solid rgba(27,106,156,.35); border-color:var(--brand2); }
+    input[type=checkbox],input[type=radio] { margin-right:8px; }
+    .field.check label { font-weight:500; }
+    small { color:var(--muted); display:block; margin-top:4px; font-size:12.5px; }
+    .err { color:var(--bad); font-size:13px; margin-top:4px; }
+    .alert { padding:11px 14px; border-radius:10px; margin-bottom:16px; border:1px solid; }
+    .alert.error { background:#fef3f2; border-color:#f4c1bc; color:var(--bad); }
+    .alert.success { background:#ecfdf3; border-color:#a6e4c5; color:var(--ok); }
+    .alert.info,.alert.debug { background:#eff6fc; border-color:#bcd7ee; color:#1d4f7c; }
+    .alert.warning { background:#fffaeb; border-color:#f2d58a; color:var(--warn); }
+    .btn { display:inline-flex; align-items:center; gap:8px; background:var(--brand); color:#fff; border:0; border-radius:10px; padding:10px 16px; font:inherit; font-weight:600; cursor:pointer; text-decoration:none; }
+    .btn:hover { background:#0b2f48; text-decoration:none; color:#fff; }
+    .btn.secondary { background:#fff; color:var(--brand); border:1px solid #cdd6e1; } .btn.secondary:hover { background:#f3f6f9; color:var(--brand); }
+    .btn.green { background:var(--ok); } .btn.danger { background:var(--bad); }
+    .btn.sm { padding:6px 11px; font-size:13px; border-radius:8px; }
+    .btn:disabled { opacity:.55; cursor:wait; }
+    .row { display:flex; gap:10px; flex-wrap:wrap; align-items:center; }
+    .pill { display:inline-block; padding:2px 10px; border-radius:99px; font-size:12px; font-weight:600; background:#eaeff5; color:#33475b; white-space:nowrap; }
+    .pill.ok,.pill.active,.pill.deposit,.pill.approved,.pill.verified,.pill.completed,.pill.closed_ok { background:#dcf5ea; color:var(--ok); }
+    .pill.failed,.pill.frozen,.pill.closed,.pill.withdrawal,.pill.rejected,.pill.high { background:#fde4e1; color:var(--bad); }
+    .pill.transfer,.pill.info,.pill.new { background:#e0edfa; color:#1d4f7c; }
+    .pill.warn,.pill.pending,.pill.pending_review,.pill.pending_approval,.pill.under_review,.pill.escalated,.pill.medium,.pill.info_requested { background:#fff1cc; color:var(--warn); }
+    .mono { font-family:ui-monospace,Menlo,Consolas,monospace; font-size:13px; }
+    .muted { color:var(--muted); } .big { font-size:26px; font-weight:700; font-variant-numeric:tabular-nums; }
+    .kv { display:grid; grid-template-columns:190px 1fr; gap:8px 14px; } .kv dt { color:var(--muted); } .kv dd { margin:0; }
+    .empty { text-align:center; color:var(--muted); padding:28px 10px; }
+    .quick { display:grid; gap:12px; grid-template-columns:repeat(auto-fill,minmax(200px,1fr)); }
+    .quick a { display:flex; gap:10px; align-items:center; background:#fff; border:1px solid var(--line); border-radius:12px; padding:14px 16px; color:var(--ink); font-weight:600; }
+    .quick a:hover { border-color:var(--brand2); text-decoration:none; background:#f7fbfe; }
+    .quick .ico { color:var(--brand2); }
+    #nav-toggle, .menu-btn { display:none; }
+    .login-wrap { min-height:100vh; display:grid; place-items:center; padding:20px; background:radial-gradient(1200px 600px at 10% -10%,#dff1f0,transparent),linear-gradient(160deg,#0c2a40,#12476b); }
+    .login-card { width:100%; max-width:420px; background:#fff; border-radius:18px; padding:32px; box-shadow:0 20px 60px rgba(0,0,0,.25); }
+    .login-card .brand { color:var(--brand); padding:0 0 18px; }
+    @media (max-width:900px) {
+      .shell { grid-template-columns:1fr; }
+      .side { position:fixed; inset:0 auto 0 0; width:272px; z-index:20; transform:translateX(-100%); transition:transform .2s; height:100%; }
+      #nav-toggle:checked ~ .shell .side { transform:none; }
+      .menu-btn { display:inline-flex; cursor:pointer; padding:6px; border:1px solid var(--line); border-radius:8px; }
+      .topbar,main { padding-left:16px; padding-right:16px; }
+      .kv { grid-template-columns:1fr; }
+    }
+    @media print { .side,.topbar,.noprint { display:none !important; } .shell { display:block; } body { background:#fff; } .card { border:0; box-shadow:none; } }
+  </style>
+</head>
+<body>
+{% if menu %}
+<input type="checkbox" id="nav-toggle">
+<div class="shell">
+  <aside class="side" aria-label="Main navigation">
+    <div class="brand"><span class="logo">{% icon "landmark" 18 %}</span> Marov Bank</div>
+    <nav class="nav">
+      {% for section in menu %}
+        <div class="nav-title">{{ section.title }}</div>
+        {% for item in section.items %}
+          <a href="{{ item.url }}" class="{% if item.active %}active{% endif %}">{% icon item.icon 18 %}<span>{{ item.label }}</span>
+            {% if item.name == "approvals:inbox" and pending_approvals %}<span class="badge">{{ pending_approvals }}</span>{% endif %}</a>
+        {% endfor %}
+      {% endfor %}
+    </nav>
+  </aside>
+  <div>
+    <div class="topbar">
+      <label for="nav-toggle" class="menu-btn" aria-label="Menu">{% icon "menu" 20 %}</label>
+      <div class="muted" style="font-size:13px">{% now "l, j F Y" %}</div>
+      <div class="who">
+        <span><b>{{ request.user.full_name|default:request.user.email }}</b></span>
+        <span class="chip">{{ request.user.get_role_display }}</span>
+        {% if request.user.branch %}<span class="chip">{% icon "building" 13 %} {{ request.user.branch.name }}</span>{% endif %}
+        <a href="{% url 'portal:password_change' %}" title="Change password">{% icon "key" 16 %}</a>
+        <form method="post" action="{% url 'portal:logout' %}">{% csrf_token %}<button type="submit">{% icon "logout" 16 %} Sign out</button></form>
+      </div>
+    </div>
+    <main>
+      {% for message in messages %}<div class="alert {{ message.tags|default:'info' }}">{{ message }}</div>{% endfor %}
+      {% block content %}{% endblock %}
+    </main>
+  </div>
+</div>
+{% else %}
+  {% block bare %}{% endblock %}
+{% endif %}
+<script>
+  document.querySelectorAll('form[data-once]').forEach(function (f) {
+    f.addEventListener('submit', function () {
+      f.querySelectorAll('button[type=submit]').forEach(function (b) { b.disabled = true; });
+    });
+  });
+</script>
+</body>
+</html>

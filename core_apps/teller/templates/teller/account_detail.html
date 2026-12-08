@@ -1,0 +1,38 @@
+{% extends "teller/base.html" %}{% load portal_tags %}
+{% block title %}Account {{ account.account_number }}{% endblock %}
+{% block content %}
+<h1>Account {{ account.account_number }}</h1>
+{% include "teller/_account_card.html" with acct=account title="Account details" %}
+
+<div class="card noprint">
+  <h2>Counter operations</h2>
+  <div class="row">
+    {% if request.user|can:"teller.cash" %}<a class="btn" href="{% url 'teller:deposit' %}?account={{ account.account_number }}">{% icon "arrow-down" 16 %} Cash deposit</a>{% endif %}
+    {% if request.user|can:"teller.cash" %}<a class="btn" href="{% url 'teller:withdraw' %}?account={{ account.account_number }}">{% icon "arrow-up" 16 %} Cash withdrawal</a>{% endif %}
+    {% if request.user|can:"teller.transfer" %}<a class="btn secondary" href="{% url 'teller:transfer' %}?from={{ account.account_number }}">Transfer from this account</a>{% endif %}
+    {% if request.user|can:"accounts.view" %}<a class="btn secondary" href="{% url 'teller:statement' account_id=account.pk %}" target="_blank">Print statement (PDF)</a>{% endif %}
+    {% if request.user|can:"accounts.restrict_request" %}<a class="btn secondary" href="{% url 'customers:account_status' pk=account.pk %}">Freeze / close…</a>{% endif %}
+  </div>
+  {% if account.status != "active" %}<div class="alert error" style="margin-top:12px">This account is {{ account.get_status_display|lower }}; money cannot be posted.</div>{% endif %}
+</div>
+
+<div class="card">
+  <h2>Last 20 transactions</h2>
+  {% if history %}
+  <table>
+    <tr><th>Time</th><th>Reference</th><th>Type</th><th>Channel</th><th>Other party</th><th class="num">Amount</th><th>Posted by</th></tr>
+    {% for t in history %}
+    <tr>
+      <td>{{ t.created_at|date:"Y-m-d H:i" }}</td>
+      <td class="mono"><a href="{% url 'teller:receipt' reference=t.reference %}">{{ t.reference }}</a></td>
+      <td><span class="pill {{ t.transaction_type }}">{{ t.get_transaction_type_display }}</span></td>
+      <td>{{ t.get_channel_display }}</td>
+      <td class="mono">{% if t.counterparty_account %}{% if t.account_id == account.pk %}→ {{ t.counterparty_account.account_number }}{% else %}← {{ t.account.account_number }}{% endif %}{% endif %}</td>
+      <td class="num">{{ t.amount|floatformat:2 }} {{ t.currency }}</td>
+      <td>{{ t.created_by.email|default:"—" }}</td>
+    </tr>
+    {% endfor %}
+  </table>
+  {% else %}<p class="muted">No transactions yet.</p>{% endif %}
+</div>
+{% endblock %}

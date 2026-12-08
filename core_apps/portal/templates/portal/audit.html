@@ -1,0 +1,24 @@
+{% extends "portal/base.html" %}{% load portal_tags %}
+{% block title %}Audit trail{% endblock %}
+{% block content %}
+<div class="row" style="justify-content:space-between"><div><h1>Audit trail</h1><p class="sub">Read-only, hash-chained evidence of every material action. Nothing here can be edited or deleted.</p></div>
+<div class="row">
+<form method="post" action="{% url 'portal:audit_verify' %}">{% csrf_token %}<button class="btn" type="submit">{% icon "shield-check" 16 %} Verify integrity</button></form>
+{% if request.user|can:"audit.export" %}<a class="btn secondary" href="{% url 'portal:audit_export' %}?{{ querystring }}">{% icon "download" 16 %} Export CSV</a>{% endif %}</div></div>
+<div class="card noprint"><form method="get"><div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px">
+  {% for f in form %}<div class="field" style="margin:0"><label>{{ f.label }}</label>{{ f }}</div>{% endfor %}
+</div><div class="row" style="margin-top:12px"><button class="btn" type="submit">Filter</button><a class="btn secondary" href="{% url 'portal:audit' %}">Reset</a></div></form>
+<small>Known actions: {{ actions|join:", " }}</small></div>
+<div class="card"><div class="table-wrap"><table>
+  <tr><th>Event</th><th>Time (UTC)</th><th>Actor</th><th>Action</th><th>Reference</th><th>Detail</th><th>IP</th><th>Result</th></tr>
+  {% for e in page %}
+  <tr><td class="mono">{{ e.ref }}</td><td>{{ e.created_at|date:"Y-m-d H:i:s" }}</td><td>{{ e.actor_email|default:"—" }}<br><small>{{ e.actor_role }}</small></td>
+    <td>{{ e.action }}</td><td class="mono">{{ e.reference }}</td><td>{{ e.detail }}</td><td>{{ e.ip_address|default:"—" }}</td>
+    <td>{% if e.success %}<span class="pill ok">OK</span>{% else %}<span class="pill failed">Failed</span><br><small>{{ e.failure_reason }}</small>{% endif %}</td></tr>
+  {% empty %}<tr><td colspan="8" class="empty">No events.</td></tr>{% endfor %}
+</table></div>
+<div class="row noprint" style="margin-top:12px">
+  {% if page.has_previous %}<a class="btn secondary sm" href="?{{ querystring }}{% if querystring %}&{% endif %}page={{ page.previous_page_number }}">← Newer</a>{% endif %}
+  <span class="muted">Page {{ page.number }} of {{ page.paginator.num_pages }} · {{ page.paginator.count }} events</span>
+  {% if page.has_next %}<a class="btn secondary sm" href="?{{ querystring }}{% if querystring %}&{% endif %}page={{ page.next_page_number }}">Older →</a>{% endif %}</div></div>
+{% endblock %}

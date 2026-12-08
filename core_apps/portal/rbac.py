@@ -1,0 +1,139 @@
+"""Role-based access control for the Marov Bank staff portal (FRS sections 21, 22 and 27).
+
+Least privilege: a role gets *only* the permissions listed here. Nothing is granted by Django
+flags such as is_staff / is_superuser: a technical administrator has no business authority
+(FRS 21: "No business approval by virtue of technical privilege").
+
+The same checks drive both layers of defence:
+  * the sidebar and template buttons use `{% if request.user|can:"x" %}` so a person never
+    even sees a link outside their department, and
+  * every view is wrapped in `@require_perm(...)`, so typing the URL by hand still gives a 403.
+"""
+
+from functools import wraps
+
+from django.contrib.auth.views import redirect_to_login
+from django.shortcuts import render
+from django.urls import reverse
+
+from core_apps.users.models import User
+
+R = User.Role
+
+PERMISSIONS = {
+    "customers.view": "View customer profiles",
+    "customers.capture": "Capture customer applications (onboarding maker)",
+    "kyc.review": "Review KYC evidence and screening (analyst)",
+    "kyc.approve": "Approve or reject escalated KYC / EDD cases",
+    "accounts.view": "View customer accounts and balances",
+    "accounts.open_request": "Request account opening (maker)",
+    "accounts.restrict_request": "Request freeze / unfreeze / closure (maker)",
+    "accounts.approve": "Approve account opening and status changes (checker)",
+    "teller.session": "Open and close own till session",
+    "teller.cash": "Post cash deposits and withdrawals",
+    "teller.transfer": "Post counter transfers",
+    "teller.approve": "Approve teller withdrawals / transfers above limit",
+    "teller.journal_all": "Read every teller's journal (supervision / audit)",
+    "teller.tills_review": "Review till sessions and cash variances",
+    "aml.view": "View AML alerts (assigned alerts only unless MLRO/auditor)",
+    "aml.investigate": "Investigate, annotate and escalate AML alerts",
+    "aml.decide": "Decide escalated AML cases (MLRO)",
+    "gl.view": "View chart of accounts, journals and trial balance",
+    "gl.journal_create": "Prepare manual journals and reversals (maker)",
+    "gl.journal_approve": "Approve manual journals and reversals (checker)",
+    "approvals.any_branch": "Approve requests raised in any branch",
+    "reports.operational": "Operational dashboards and till/branch reports",
+    "audit.view": "Search the audit trail (read-only)",
+    "audit.export": "Export audit evidence",
+    "security.matrix": "View the role and permission matrix",
+    "users.manage": "Create, suspend and re-assign staff users",
+}
+
+ROLE_PERMISSIONS = {
+    R.TELLER: {"teller.session", "teller.cash", "teller.transfer", "customers.view", "accounts.view"},
+    R.CUSTOMER_SERVICE: {"customers.view", "customers.capture", "accounts.view",
+                         "accounts.open_request", "accounts.restrict_request"},
+    R.KYC_ANALYST: {"customers.view", "kyc.review"},
+    R.COMPLIANCE_OFFICER: {"customers.view", "kyc.approve", "aml.view", "aml.investigate"},
+    R.MLRO: {"customers.view", "kyc.approve", "aml.view", "aml.investigate", "aml.decide"},
+    R.BRANCH_MANAGER: {"customers.view", "accounts.view", "accounts.approve", "accounts.restrict_request",
+                       "teller.approve", "teller.journal_all", "teller.tills_review", "reports.operational"},
+    R.HEAD_OPERATIONS: {"customers.view", "accounts.view", "accounts.approve", "teller.approve",
+                        "teller.journal_all", "teller.tills_review", "reports.operational",
+                        "approvals.any_branch", "gl.view"},
+    R.PAYMENTS_OFFICER: {"customers.view", "accounts.view"},
+    R.TREASURY_DEALER: {"accounts.view"},
+    R.CREDIT_OFFICER: {"customers.view", "accounts.view"},
+    R.FINANCE_OFFICER: {"gl.view", "gl.journal_create", "reports.operational"},
+    R.CFO: {"gl.view", "gl.journal_approve", "reports.operational", "approvals.any_branch"},
+    R.RISK_OFFICER: {"gl.view", "reports.operational", "security.matrix"},
+    R.INTERNAL_AUDITOR: {"audit.view", "audit.export", "teller.journal_all", "gl.view", "aml.view",
+                         "customers.view", "accounts.view", "reports.operational", "security.matrix"},
+    R.CEO: {"gl.view", "reports.operational", "security.matrix"},
+    R.SYSTEM_ADMIN: {"users.manage", "security.matrix"},
+    R.SECURITY_ADMIN: {"audit.view", "audit.export", "security.matrix"},
+}
+
+# Roles a System Administrator may NOT hand out (FRS 20: high-risk changes need extra control).
+PRIVILEGED_ROLES = {R.SYSTEM_ADMIN, R.SECURITY_ADMIN}
+
+ROLE_PERMISSIONS = {role.value: frozenset(perms) for role, perms in ROLE_PERMISSIONS.items()}
+for _perms in ROLE_PERMISSIONS.values():
+    assert _perms <= set(PERMISSIONS), _perms - set(PERMISSIONS)
+
+STAFF_ROLES = [r for r in User.Role.values if r != User.Role.CUSTOMER]
+
+
+def user_perms(user) -> frozenset:
+    if not (user and getattr(user, "is_authenticated", False) and user.is_active):
+        return frozenset()
+    return ROLE_PERMISSIONS.get(user.role, frozenset())
+
+
+def has_perm(user, perm: str) -> bool:
+    return perm in user_perms(user)
+
+
+def has_any(user, *perms) -> bool:
+    granted = user_perms(user)
+    return any(p in granted for p in perms)
+
+
+def is_staff_member(user) -> bool:
+    return bool(user and user.is_authenticated and user.is_active and user.role in ROLE_PERMISSIONS)
+
+
+def require_perm(*perms):
+    """Login first, then require at least one of `perms`. Denials are written to the audit trail."""
+
+    def decorator(view):
+        @wraps(view)
+        def wrapper(request, *args, **kwargs):
+            user = request.user
+            if not user.is_authenticated:
+                return redirect_to_login(request.get_full_path(), login_url=reverse("portal:login"))
+            if not has_any(user, *perms):
+                from .audit import audit
+
+                audit(request, "access_denied", success=False, detail=request.path[:255],
+                      failure_reason="Missing permission: " + " or ".join(perms))
+                return render(request, "portal/forbidden.html", status=403)
+            return view(request, *args, **kwargs)
+
+        return wrapper
+
+    return decorator
+
+
+def staff_required(view):
+    """Any signed-in staff member (no specific permission); customers are refused."""
+
+    @wraps(view)
+    def wrapper(request, *args, **kwargs):
+        if not request.user.is_authenticated:
+            return redirect_to_login(request.get_full_path(), login_url=reverse("portal:login"))
+        if not is_staff_member(request.user):
+            return render(request, "portal/forbidden.html", status=403)
+        return view(request, *args, **kwargs)
+
+    return wrapper

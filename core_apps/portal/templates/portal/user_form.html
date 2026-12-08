@@ -1,0 +1,8 @@
+{% extends "portal/base.html" %}{% load portal_tags %}
+{% block title %}{{ title }}{% endblock %}
+{% block content %}
+<h1>{{ title }}</h1>
+<div class="card" style="max-width:560px"><form method="post">{% csrf_token %}{% include "portal/_form_fields.html" %}
+<button class="btn" type="submit">Save</button> <a class="btn secondary" href="{% url 'portal:users' %}">Cancel</a></form>
+<small style="margin-top:14px">Privileged roles (System / Security Administrator) cannot be assigned here; IT security creates them from the command line.</small></div>
+{% endblock %}

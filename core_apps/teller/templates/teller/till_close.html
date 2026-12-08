@@ -1,0 +1,8 @@
+{% extends "teller/base.html" %}{% load portal_tags %}
+{% block title %}Close till{% endblock %}
+{% block content %}
+<h1>Till {{ session.reference }}</h1><p class="sub">Open since {{ session.opened_at|date:"Y-m-d H:i" }}. Count your physical cash and close the session.</p>
+<div class="card"><h2>System position</h2><table><tr><th>Currency</th><th class="num">Opening</th><th class="num">Deposits</th><th class="num">Withdrawals</th><th class="num">Expected cash</th></tr>
+{% for cur, p in position.items %}<tr><td>{{ cur }}</td><td class="num">{{ p.opening|floatformat:2 }}</td><td class="num">{{ p.deposits|floatformat:2 }}</td><td class="num">{{ p.withdrawals|floatformat:2 }}</td><td class="num"><b>{{ p.expected|floatformat:2 }}</b></td></tr>{% endfor %}</table></div>
+<div class="card" style="max-width:560px"><h2>Close till</h2><form method="post" data-once>{% csrf_token %}{% include "portal/_form_fields.html" %}<button class="btn danger" type="submit">Close till</button> <a class="btn secondary" href="{% url 'teller:dashboard' %}">Cancel</a></form></div>
+{% endblock %}
