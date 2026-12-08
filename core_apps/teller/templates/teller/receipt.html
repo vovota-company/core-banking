@@ -15,9 +15,9 @@
     <dt>Status</dt><dd><span class="pill {% if txn.status == 'completed' %}ok{% else %}failed{% endif %}">{{ txn.get_status_display }}</span></dd>
     <dt>Amount</dt><dd class="big">{{ txn.amount|floatformat:2 }} {{ txn.currency }}</dd>
     <dt>{% if txn.transaction_type == "transfer" %}From account{% else %}Account{% endif %}</dt>
-    <dd><span class="mono">{{ txn.account.account_number }}</span> — {{ txn.account.owner.full_name|default:txn.account.owner.email }}</dd>
+    <dd><span class="mono">{{ txn.account.account_number }}</span> — {{ txn.account.customer.full_name|default:txn.account.customer.email }}</dd>
     {% if txn.counterparty_account %}
-    <dt>To account</dt><dd><span class="mono">{{ txn.counterparty_account.account_number }}</span> — {{ txn.counterparty_account.owner.full_name|default:txn.counterparty_account.owner.email }}</dd>
+    <dt>To account</dt><dd><span class="mono">{{ txn.counterparty_account.account_number }}</span> — {{ txn.counterparty_account.customer.full_name|default:txn.counterparty_account.customer.email }}</dd>
     {% endif %}
     <dt>Balance after</dt><dd>{{ txn.balance_after|floatformat:2 }} {{ txn.currency }} <small style="display:inline">(on {% if txn.transaction_type == "transfer" %}the source{% else %}the{% endif %} account)</small></dd>
     <dt>Description</dt><dd>{{ txn.description|default:"—" }}</dd>

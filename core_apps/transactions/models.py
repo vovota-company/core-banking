@@ -23,7 +23,7 @@ class Transaction(TimeStampedModel):
         FAILED = "failed", "Failed"
 
     class Channel(models.TextChoices):
-        ONLINE = "online", "Online banking"
+        ONLINE = "online", "Mobile banking"
         TELLER = "teller", "Teller counter"
 
     reference = models.CharField(max_length=19, unique=True, default=generate_reference, editable=False)
@@ -43,6 +43,9 @@ class Transaction(TimeStampedModel):
     created_by = models.ForeignKey(
         settings.AUTH_USER_MODEL, null=True, on_delete=models.SET_NULL, related_name="transactions_created"
     )
+    # Where a counter transaction happened (the teller's branch at posting time), so the customer's
+    # mobile history and the audit trail can show it even if the teller later moves branch.
+    branch = models.ForeignKey("users.Branch", null=True, blank=True, on_delete=models.PROTECT, related_name="+")
 
     class Meta:
         ordering = ["-created_at"]

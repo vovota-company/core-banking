@@ -2,7 +2,9 @@
 
 Two front doors on one core:
 
-* **Customers** use online banking through the REST API (`/api/v1/…`, JWT) – unchanged.
+* **Customers** use **mobile banking** through the REST API (`/api/v1/…`, JWT): they see the accounts a banker linked
+  to them, every transaction on those accounts (including what a teller posted at the counter) and they transfer money.
+  They cannot deposit, withdraw, open, close or freeze anything: cash moves only through a teller.
 * **Bank employees** use the **staff portal** (Django templates, `/staff/` and `/teller/`). It has a sidebar that
   shows **only what the signed-in role may use**: links and buttons outside a department are not rendered, and every
   URL is also enforced on the server (403 + audit record).
@@ -15,17 +17,19 @@ No Docker. Just a Python venv.
 python3.13 -m venv .venv
 source .venv/bin/activate              # Windows: .venv\Scripts\activate
 pip install -r requirements/local.txt
+cp .envs/.env.example .envs/.env.local   # then set a real SECRET_KEY; this file is never committed
 python manage.py migrate
-python manage.py seed_demo             # demo branches, one user per role, 2 customers (development only)
+python manage.py seed_demo             # demo branches, one user per role, 2 linked mobile customers (development only)
 python manage.py runserver
 ```
 
 * Staff portal: <http://127.0.0.1:8000/staff/login/> – e.g. `teller@marov.test` / `Demo!Passw0rd#2026`
   (every role has `<role>@marov.test`, e.g. `branch.manager@marov.test`, `kyc.analyst@marov.test`, `cfo@marov.test`).
-* Customer API docs: <http://127.0.0.1:8000/api/v1/schema/swagger-ui/>
+* Mobile banking API docs: <http://127.0.0.1:8000/api/v1/schema/swagger-ui/> – demo mobile logins
+  `customer1@marov.test` / `customer2@marov.test`, same password.
 * Real installation: skip `seed_demo`; create the first administrator with
   `python manage.py create_staff you@bank.bi --role system_admin --branch HO`, then add staff from **Administration → Staff users**.
-* Tests: `python manage.py test core_apps` (82 tests).
+* Tests: `python manage.py test core_apps` (106 tests).
 
 ## How security works
 
@@ -46,16 +50,42 @@ python manage.py runserver
 * Session hardening: 30-minute inactivity timeout, login lock-out (5 failures / 15 min), temporary passwords must be
   changed at first sign-in, secure cookies outside DEBUG.
 
+## Customers, mobile banking and KYC
+
+* **Customer (CIF) ≠ login.** A banker onboards a customer in the staff portal (**Customers → Capture customer**):
+  identity data, the email address, a **picture of the national ID card or passport** and a **picture of the
+  specimen signature** are all required. This creates a `Customer` record with a CIF number and a KYC case; it
+  creates no login. KYC is done by staff only, never in the app.
+* Pictures are stored with random names under `MEDIA_ROOT/kyc/`, never served from a public URL, and shown only
+  through an audited staff view (ID: `kyc.documents`; tellers may see the signature to check a withdrawal slip).
+* An account can only be opened (maker/checker) for a customer with verified KYC **and** both pictures on file.
+* **Mobile access.** The customer installs the app and registers with their email (OTP-verified). At the branch, a
+  banker (Customer Service or Branch Manager, permission `accounts.link_mobile`) links that login to the account
+  on the customer page. The link is refused unless the login's email is **exactly the email captured at
+  onboarding**, the login is a verified customer login, and the account is not already linked. An account holds
+  at most one mobile login (a card belongs to an account, so a card has one too). Link and unlink are audited.
+* **Cash only at the counter.** The services refuse deposits and withdrawals unless posted by a teller; the mobile
+  API has no deposit or withdrawal endpoint. Counter transactions record the teller's branch and show in the
+  customer's mobile history as `"performed_by": "Teller at <branch>"`, with `direction` credit/debit.
+* Staff cannot sign in to the mobile API, and customers cannot sign in to the staff portal.
+* Card numbers are not stored: only a keyed hash (`CARD_PAN_HASH_KEY`, defaults to `SECRET_KEY`) and the last four
+  digits. The full number and CVV are shown once, when the card is issued.
+
+**Upgrading an existing database:** `python manage.py migrate` copies every existing customer login into a
+`Customer` record, keeps self-registered users linked to their accounts, and removes the placeholder logins staff
+onboarding used to create (so those customers can now register in the app with their own email). Existing KYC cases
+have no pictures: upload them through *Resubmit* before opening new accounts for those customers.
+
 ## Roles and what they can do
 
 | Role | Permissions |
 |---|---|
 | Teller | accounts.view, customers.view, teller.cash, teller.session, teller.transfer |
-| Customer Service Officer | accounts.open_request, accounts.restrict_request, accounts.view, customers.capture, customers.view |
-| KYC Analyst | customers.view, kyc.review |
-| Compliance Officer | aml.investigate, aml.view, customers.view, kyc.approve |
-| MLRO | aml.decide, aml.investigate, aml.view, customers.view, kyc.approve |
-| Branch Manager | accounts.approve, accounts.restrict_request, accounts.view, customers.view, reports.operational, teller.approve, teller.journal_all, teller.tills_review |
+| Customer Service Officer | accounts.link_mobile, accounts.open_request, accounts.restrict_request, accounts.view, customers.capture, customers.view, kyc.documents |
+| KYC Analyst | customers.view, kyc.documents, kyc.review |
+| Compliance Officer | aml.investigate, aml.view, customers.view, kyc.approve, kyc.documents |
+| MLRO | aml.decide, aml.investigate, aml.view, customers.view, kyc.approve, kyc.documents |
+| Branch Manager | accounts.approve, accounts.link_mobile, accounts.restrict_request, accounts.view, customers.view, kyc.documents, reports.operational, teller.approve, teller.journal_all, teller.tills_review |
 | Head of Operations | accounts.approve, accounts.view, approvals.any_branch, customers.view, gl.view, reports.operational, teller.approve, teller.journal_all, teller.tills_review |
 | Payments Officer | accounts.view, customers.view |
 | Treasury Dealer | accounts.view |
@@ -63,7 +93,7 @@ python manage.py runserver
 | Finance Officer | gl.journal_create, gl.view, reports.operational |
 | Chief Financial Officer | approvals.any_branch, gl.journal_approve, gl.view, reports.operational |
 | Risk Officer | gl.view, reports.operational, security.matrix |
-| Internal Auditor | accounts.view, aml.view, audit.export, audit.view, customers.view, gl.view, reports.operational, security.matrix, teller.journal_all |
+| Internal Auditor | accounts.view, aml.view, audit.export, audit.view, customers.view, gl.view, kyc.documents, reports.operational, security.matrix, teller.journal_all |
 | Chief Executive Officer | gl.view, reports.operational, security.matrix |
 | System Administrator | security.matrix, users.manage |
 | Security Administrator / CISO | audit.export, audit.view, security.matrix |
@@ -74,12 +104,12 @@ python manage.py runserver
 |---|---|
 | Roles, least privilege, SoD (21, 22) | Built – permission matrix, server-side enforcement, hidden navigation |
 | Maker / checker approvals (15) | Built – generic engine with thresholds, branch scope, no self-approval |
-| Customer onboarding & KYC (4) | Built – capture, duplicate detection, analyst review, risk/PEP/EDD, compliance approval, review dates |
+| Customer onboarding & KYC (4) | Built – customer record (CIF), mandatory ID/passport and signature pictures, duplicate detection, analyst review, risk/PEP/EDD, compliance approval, review dates |
 | Sanctions / AML monitoring (5) | Partly – alerts from suspicious-activity rules, investigation, escalation, MLRO decision. Screening result is entered manually; no external list feed |
 | Teller, tills, vault (8) | Built for tills and cash operations (open/close, counted vs expected, variance). Vault and inter-till transfers not built |
 | General ledger (12) | Built – chart of accounts, journals, manual journal with approval, reversal, trial balance |
 | Audit (17) | Built – hash chain, verify, export |
-| Customer online banking | Unchanged REST API |
+| Mobile banking | Built – banker-linked accounts, full history incl. teller operations, transfers, cards. No cash in or out |
 
 **Not built** (outside this delivery): payments / ISO 20022 and clearing, lending and credit workflows, treasury and FX,
 bank reconciliation and EOD batch, corporate accounts and mandates, MFA for staff, risk register, regulatory reporting
@@ -88,7 +118,7 @@ packs, vault management. Treat this as a secure base to extend, not a complete b
 ## Layout
 
 `core_apps/portal` (RBAC, layout, users, audit) · `approvals` · `customers` (KYC) · `aml` · `ledger` · `teller` ·
-plus the original `users`, `accounts`, `transactions`, `cards`, `security` apps for the customer API.
+plus `users`, `accounts`, `transactions`, `cards`, `security` for the mobile banking API.
 
 Production notes: set the environment variables `DEBUG=False` and a real `SECRET_KEY`, serve over HTTPS,
 and move to PostgreSQL before real money – SQLite is for development and evaluation.

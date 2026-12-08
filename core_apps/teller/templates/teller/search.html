@@ -20,7 +20,7 @@
     {% for a in results %}
     <tr>
       <td class="mono">{{ a.account_number }}</td>
-      <td>{{ a.owner.full_name|default:a.owner.email }}<br><small>{{ a.owner.phone_number }} {{ a.owner.email }}</small></td>
+      <td>{{ a.customer.full_name|default:a.customer.email }}<br><small>{{ a.customer.phone_number }} {{ a.customer.email }}</small></td>
       <td>{{ a.get_account_type_display }} · {{ a.currency }}</td>
       <td><span class="pill {{ a.status }}">{{ a.get_status_display }}</span></td>
       <td class="num">{{ a.balance|floatformat:2 }}</td>

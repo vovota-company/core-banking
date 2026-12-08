@@ -3,6 +3,7 @@
 from datetime import date
 from decimal import Decimal
 
+from django.core.files.uploadedfile import SimpleUploadedFile
 from django.db import connection
 from django.urls import reverse
 
@@ -11,7 +12,7 @@ from core_apps.approvals import services as approvals
 from core_apps.approvals.models import ApprovalRequest
 from core_apps.aml import services as aml
 from core_apps.aml.models import AMLAlert, AMLNote
-from core_apps.common.testing import TEST_PASSWORD, BankingTestCase
+from core_apps.common.testing import TEST_PASSWORD, BankingTestCase, kyc_upload, open_account
 from core_apps.customers import services as kyc
 from core_apps.customers.models import KYCCase
 from core_apps.ledger.models import ChartAccount, Journal, JournalLine
@@ -40,17 +41,20 @@ class PortalBase(BankingTestCase):
         u = {"first_name": "Cathy", "last_name": "Customer", "email": "cathy@example.com", "country": "BI",
              "date_of_birth": date(1990, 1, 1), "phone_number": ""}
         c = {"id_type": "national_id", "id_number": "NID-1", "id_issuer": "", "id_expiry": None, "address": "Bujumbura",
-             "occupation": "Trader", "source_of_funds": "Salary", "source_of_wealth": "", "expected_activity": "Savings"}
+             "occupation": "Trader", "source_of_funds": "Salary", "source_of_wealth": "", "expected_activity": "Savings",
+             "id_document_image": kyc_upload("id.png"), "signature_image": kyc_upload("sig.png")}
         c.update(over)
         return kyc.capture(maker=self.staff["customer_service"], user_data=u, case_data=c)
 
     def verified_customer(self, email="v@example.com", balance="0"):
+        """A KYC-verified customer whose account a banker has linked to their mobile login `c`."""
         c = self.make_user(email, first_name="Vera")
-        KYCCase.objects.create(customer=c, status="verified", id_type="national_id", id_number=email, address="x",
-                               occupation="x", source_of_funds="x", expected_activity="x",
+        acct = open_account(c)
+        KYCCase.objects.create(customer=acct.customer, status="verified", id_type="national_id", id_number=email,
+                               address="x", occupation="x", source_of_funds="x", expected_activity="x",
                                captured_by=self.staff["customer_service"], risk_rating="low",
+                               id_document_image=kyc_upload("id.png"), signature_image=kyc_upload("sig.png"),
                                next_review_date=date(date.today().year + 2, 1, 1))
-        acct = BankAccount.objects.create(owner=c)
         if Decimal(balance):
             txn.deposit(account_id=acct.pk, amount=Decimal(balance), actor=self.staff["teller"])
         return c, acct
@@ -267,10 +271,62 @@ class KYCTests(PortalBase):
         d.update(over)
         return d
 
-    def test_capture_creates_customer_without_usable_password(self):
+    def test_capture_creates_customer_record_but_no_login(self):
         case = self.captured_case()
         self.assertEqual(case.status, "pending_review")
-        self.assertFalse(case.customer.has_usable_password())
+        self.assertTrue(case.customer.cif_number.startswith("CIF"))
+        self.assertTrue(case.has_documents)
+        self.assertFalse(User.objects.filter(email="cathy@example.com").exists())
+
+    def test_capture_requires_id_and_signature_pictures(self):
+        with self.assertRaises(kyc.KYCError):
+            self.captured_case(signature_image=None)
+        self.login("customer_service")
+        data = {"first_name": "Cathy", "last_name": "C", "email": "cathy@example.com", "country": "BI",
+                "date_of_birth": "1990-01-01", "id_type": "passport", "id_number": "P1", "address": "x",
+                "occupation": "x", "source_of_funds": "x", "expected_activity": "x"}
+        res = self.client.post(reverse("customers:capture"), {**data, "id_document_image": kyc_upload()})
+        self.assertEqual(res.status_code, 200)
+        self.assertIn("signature_image", res.context["form"].errors)
+        self.assertEqual(KYCCase.objects.count(), 0)
+        bad = SimpleUploadedFile("x.png", b"not an image", content_type="image/png")
+        res = self.client.post(reverse("customers:capture"), {**data, "id_document_image": bad,
+                                                              "signature_image": kyc_upload()})
+        self.assertIn("id_document_image", res.context["form"].errors)
+        res = self.client.post(reverse("customers:capture"), {**data, "id_document_image": kyc_upload(),
+                                                              "signature_image": kyc_upload()})
+        self.assertEqual(res.status_code, 302)
+        self.assertTrue(KYCCase.objects.get().has_documents)
+
+    def test_only_national_id_or_passport_accepted_at_capture(self):
+        from core_apps.customers.forms import CaptureForm
+
+        self.assertEqual({v for v, _ in CaptureForm.base_fields["id_type"].choices}, {"national_id", "passport"})
+
+    def test_documents_cannot_be_verified_when_missing(self):
+        case = self.captured_case()
+        KYCCase.objects.filter(pk=case.pk).update(signature_image="")
+        case.refresh_from_db()
+        with self.assertRaisesMessage(kyc.KYCError, "missing"):
+            kyc.review(case, self.staff["kyc_analyst"], self.review_data())
+
+    def test_kyc_document_view_is_permissioned_and_audited(self):
+        case = self.captured_case()
+        id_url = reverse("customers:kyc_document", kwargs={"reference": case.reference, "kind": "id"})
+        sig_url = reverse("customers:kyc_document", kwargs={"reference": case.reference, "kind": "signature"})
+        self.login("kyc_analyst")
+        res = self.client.get(id_url)
+        self.assertEqual(res.status_code, 200)
+        self.assertIn("no-store", res["Cache-Control"])
+        self.assertTrue(AuditEvent.objects.filter(action="kyc_document_view", reference=case.reference).exists())
+        self.login("teller")  # tellers check signatures, but cannot see ID pictures
+        self.assertEqual(self.client.get(sig_url).status_code, 200)
+        self.assertEqual(self.client.get(id_url).status_code, 403)
+        for role in ("payments_officer", "finance_officer"):
+            self.login(role)
+            self.assertEqual(self.client.get(sig_url).status_code, 403, role)
+        self.client.logout()
+        self.assertEqual(self.client.get(id_url).status_code, 302)
 
     def test_capturer_cannot_review(self):
         case = self.captured_case()
@@ -312,7 +368,7 @@ class KYCTests(PortalBase):
             "date_of_birth": date(1985, 5, 5), "phone_number": ""},
             case_data={"id_type": "national_id", "id_number": "NID-1", "id_issuer": "", "id_expiry": None,
                        "address": "x", "occupation": "x", "source_of_funds": "x", "source_of_wealth": "",
-                       "expected_activity": "x"})
+                       "expected_activity": "x", "id_document_image": kyc_upload(), "signature_image": kyc_upload()})
         self.assertIsNotNone(second.duplicate_of)
         self.assertIsNone(dup)
 
@@ -325,9 +381,19 @@ class KYCTests(PortalBase):
         kyc.review(case, self.staff["kyc_analyst"], self.review_data())
         self.client.post(url, {"account_type": "savings", "currency": "USD", "name": ""})
         req = ApprovalRequest.objects.get(kind="account_open")
-        self.assertFalse(BankAccount.objects.filter(owner=case.customer).exists())
+        self.assertFalse(BankAccount.objects.filter(customer=case.customer).exists())
         approvals.decide(req.pk, self.staff["branch_manager"], approve=True, comment="")
-        self.assertTrue(BankAccount.objects.filter(owner=case.customer).exists())
+        acct = BankAccount.objects.get(customer=case.customer)
+        self.assertIsNone(acct.mobile_user)  # mobile access is a separate, banker-only step
+
+    def test_account_open_refused_without_kyc_pictures(self):
+        case = self.captured_case()
+        kyc.review(case, self.staff["kyc_analyst"], self.review_data())
+        KYCCase.objects.filter(pk=case.pk).update(id_document_image="")
+        self.login("customer_service")
+        self.client.post(reverse("customers:account_open", kwargs={"pk": case.customer.pk}),
+                         {"account_type": "savings", "currency": "USD", "name": ""})
+        self.assertEqual(ApprovalRequest.objects.filter(kind="account_open").count(), 0)
 
     def test_freeze_needs_approval(self):
         _, acct = self.verified_customer()
@@ -339,6 +405,65 @@ class KYCTests(PortalBase):
         approvals.decide(req.pk, self.staff["branch_manager"], approve=True, comment="")
         acct.refresh_from_db()
         self.assertEqual(acct.status, "frozen")
+
+
+class MobileLinkPortalTests(PortalBase):
+    def setUp(self):
+        super().setUp()
+        case = self.captured_case()
+        self.customer = case.customer
+        self.acct = BankAccount.objects.create(customer=self.customer)
+        self.link_url = reverse("customers:mobile_link", kwargs={"pk": self.acct.pk})
+
+    def test_banker_links_matching_mobile_login(self):
+        mobile = self.make_user("cathy@example.com")
+        self.login("customer_service")
+        res = self.client.post(self.link_url, {"email": "cathy@example.com"})
+        self.assertRedirects(res, reverse("customers:detail", kwargs={"pk": self.customer.pk}),
+                             fetch_redirect_response=False)
+        self.acct.refresh_from_db()
+        self.assertEqual(self.acct.mobile_user, mobile)
+        self.assertEqual(self.acct.mobile_linked_by, self.staff["customer_service"])
+        # the customer now sees it in the app
+        self.client.logout()
+        self.client.force_authenticate(mobile)
+        self.assertEqual(self.client.get(reverse("account-list")).data["count"], 1)
+
+    def test_mismatched_email_refused(self):
+        self.make_user("someone@example.com")
+        self.login("customer_service")
+        self.client.post(self.link_url, {"email": "someone@example.com"})
+        self.acct.refresh_from_db()
+        self.assertIsNone(self.acct.mobile_user)
+
+    def test_only_bankers_can_link(self):
+        self.make_user("cathy@example.com")
+        for role in ("teller", "kyc_analyst", "system_admin", "cfo"):
+            self.login(role)
+            self.assertEqual(self.client.post(self.link_url, {"email": "cathy@example.com"}).status_code, 403, role)
+        self.acct.refresh_from_db()
+        self.assertIsNone(self.acct.mobile_user)
+
+    def test_mobile_users_cannot_link_themselves(self):
+        mobile = self.make_user("cathy@example.com")
+        self.assertTrue(self.client.login(email="cathy@example.com", password=TEST_PASSWORD))
+        self.assertEqual(self.client.post(self.link_url, {"email": "cathy@example.com"}).status_code, 403)
+        self.client.force_authenticate(mobile)
+        self.assertEqual(self.client.get(reverse("account-list")).data["count"], 0)
+
+    def test_unlink(self):
+        self.make_user("cathy@example.com")
+        self.login("branch_manager")
+        self.client.post(self.link_url, {"email": "cathy@example.com"})
+        self.client.post(reverse("customers:mobile_unlink", kwargs={"pk": self.acct.pk}), {"reason": "lost phone"})
+        self.acct.refresh_from_db()
+        self.assertIsNone(self.acct.mobile_user)
+
+    def test_customer_detail_page_renders_link_controls(self):
+        self.login("customer_service")
+        res = self.client.get(reverse("customers:detail", kwargs={"pk": self.customer.pk}))
+        self.assertContains(res, "Link mobile login")
+        self.assertContains(res, self.customer.cif_number)
 
 
 class AMLTests(PortalBase):
@@ -438,9 +563,14 @@ class LedgerTests(PortalBase):
         self.assertTrue(ChartAccount.objects.exists())
 
 
-class CustomerApiUnchangedTests(PortalBase):
+class MobileLoginTests(PortalBase):
     def test_customer_login_api_still_works(self):
         self.make_user("c@example.com")
         res = self.client.post("/api/v1/auth/login/", {"email": "c@example.com", "password": TEST_PASSWORD}, format="json")
         self.assertEqual(res.status_code, 200)
         self.assertIn("access", res.json())
+
+    def test_staff_cannot_log_in_to_mobile_banking(self):
+        res = self.client.post("/api/v1/auth/login/", {"email": "teller@bank.test", "password": TEST_PASSWORD},
+                               format="json")
+        self.assertEqual(res.status_code, 401)

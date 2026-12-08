@@ -192,7 +192,9 @@ OTP_MAX_ATTEMPTS = 5
 LOGIN_MAX_ATTEMPTS = 5
 LOGIN_LOCKOUT_SECONDS = 15 * 60
 
-MAX_OPEN_ACCOUNTS_PER_USER = 5
+MAX_OPEN_ACCOUNTS_PER_CUSTOMER = 5
+CARD_PAN_HASH_KEY = os.getenv("CARD_PAN_HASH_KEY", "")  # defaults to SECRET_KEY; set separately in production
+KYC_UPLOAD_MAX_BYTES = 5 * 1024 * 1024              # ID document / signature images
 MAX_CARDS_PER_ACCOUNT = 3
 DEFAULT_CARD_DAILY_LIMIT = Decimal("1000.00")
 DAILY_OUTGOING_LIMIT = Decimal("10000.00")          # withdrawals + transfers per account per day

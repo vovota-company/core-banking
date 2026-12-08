@@ -130,6 +130,9 @@ class LoginSerializer(TokenObtainPairSerializer):
                 )
             raise
 
+        if self.user.role != User.Role.CUSTOMER:
+            raise AuthenticationFailed("Mobile banking is for customers. Staff sign in to the staff portal.",
+                                       "not_a_customer")
         if not self.user.is_email_verified:
             raise AuthenticationFailed("Email address is not verified.", "email_not_verified")
 

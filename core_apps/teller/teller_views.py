@@ -65,7 +65,7 @@ def _lookup(number):
     number = (number or "").strip()
     if not (number.isdigit() and len(number) == 10):
         return None
-    return BankAccount.objects.select_related("owner").filter(account_number=number).first()
+    return BankAccount.objects.select_related("customer", "mobile_user").filter(account_number=number).first()
 
 
 def _describe(label: str, narration: str) -> str:
@@ -174,14 +174,15 @@ def account_search(request):
         if len(q) < 3:
             error = "Type at least 3 characters."
         else:
-            qs = BankAccount.objects.select_related("owner")
+            qs = BankAccount.objects.select_related("customer", "mobile_user")
             for term in q.split():
                 qs = qs.filter(
                     Q(account_number__icontains=term) | Q(name__icontains=term)
-                    | Q(owner__email__icontains=term) | Q(owner__first_name__icontains=term)
-                    | Q(owner__last_name__icontains=term) | Q(owner__phone_number__icontains=term)
+                    | Q(customer__email__icontains=term) | Q(customer__first_name__icontains=term)
+                    | Q(customer__last_name__icontains=term) | Q(customer__phone_number__icontains=term)
+                    | Q(customer__cif_number__icontains=term)
                 )
-            results = list(qs.order_by("owner__last_name", "account_number")[:25])
+            results = list(qs.order_by("customer__last_name", "account_number")[:25])
             log_action(request, Action.SEARCH, detail=q[:255], narration=f"{len(results)} result(s)")
             if len(results) == 1 and q.isdigit() and len(q) == 10:
                 return redirect("teller:account", account_id=results[0].pk)
@@ -190,7 +191,7 @@ def account_search(request):
 
 @require_perm(*VIEW_ACCOUNTS)
 def account_detail(request, account_id):
-    account = get_object_or_404(BankAccount.objects.select_related("owner"), pk=account_id)
+    account = get_object_or_404(BankAccount.objects.select_related("customer", "mobile_user"), pk=account_id)
     log_action(request, Action.VIEW_ACCOUNT, account=account, account_number=account.account_number)
     history = (
         Transaction.objects.filter(Q(account=account) | Q(counterparty_account=account))
@@ -202,7 +203,7 @@ def account_detail(request, account_id):
 
 @require_perm(*VIEW_ACCOUNTS)
 def account_statement(request, account_id):
-    account = get_object_or_404(BankAccount.objects.select_related("owner"), pk=account_id)
+    account = get_object_or_404(BankAccount.objects.select_related("customer", "mobile_user"), pk=account_id)
     date_from = parse_date(request.GET.get("date_from", "") or "")
     date_to = parse_date(request.GET.get("date_to", "") or "")
     qs = Transaction.objects.filter(Q(account=account) | Q(counterparty_account=account)).select_related(
@@ -366,7 +367,7 @@ def transfer(request):
 @require_perm(*JOURNAL_PERMS)
 def receipt(request, reference):
     txn = get_object_or_404(
-        Transaction.objects.select_related("account__owner", "counterparty_account__owner", "created_by"),
+        Transaction.objects.select_related("account__customer", "counterparty_account__customer", "created_by"),
         reference=reference,
     )
     actions = TellerAction.objects.filter(transaction=txn).order_by("created_at")
@@ -393,7 +394,7 @@ def trace(request):
             related = [action]
         if txn:
             txn = Transaction.objects.select_related(
-                "account__owner", "counterparty_account__owner", "created_by").get(pk=txn.pk)
+                "account__customer", "counterparty_account__customer", "created_by").get(pk=txn.pk)
     return render(request, "teller/trace.html", {
         "ref": ref, "txn": txn, "action": action, "related": related, "searched": bool(ref),
     })

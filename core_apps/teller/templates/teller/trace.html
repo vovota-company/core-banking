@@ -18,8 +18,8 @@
   <dl class="kv">
     <dt>Type / channel</dt><dd><span class="pill {{ txn.transaction_type }}">{{ txn.get_transaction_type_display }}</span> · {{ txn.get_channel_display }}</dd>
     <dt>Amount</dt><dd>{{ txn.amount|floatformat:2 }} {{ txn.currency }}</dd>
-    <dt>Account</dt><dd class="mono">{{ txn.account.account_number }} ({{ txn.account.owner.email }})</dd>
-    {% if txn.counterparty_account %}<dt>To account</dt><dd class="mono">{{ txn.counterparty_account.account_number }} ({{ txn.counterparty_account.owner.email }})</dd>{% endif %}
+    <dt>Account</dt><dd class="mono">{{ txn.account.account_number }} ({{ txn.account.customer.email }})</dd>
+    {% if txn.counterparty_account %}<dt>To account</dt><dd class="mono">{{ txn.counterparty_account.account_number }} ({{ txn.counterparty_account.customer.email }})</dd>{% endif %}
     <dt>Posted</dt><dd>{{ txn.created_at|date:"Y-m-d H:i:s" }} UTC by {{ txn.created_by.email|default:"—" }}</dd>
     <dt>Description</dt><dd>{{ txn.description|default:"—" }}</dd>
   </dl>

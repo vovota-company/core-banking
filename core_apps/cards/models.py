@@ -1,8 +1,17 @@
+import hashlib
+import hmac
+
 from django.conf import settings
 from django.db import models
 
 from core_apps.accounts.models import BankAccount
 from core_apps.common.models import TimeStampedModel
+
+
+def pan_fingerprint(number: str) -> str:
+    """Keyed hash of a card number. The full number (PAN) is never stored (PCI DSS 3.4)."""
+    key = (getattr(settings, "CARD_PAN_HASH_KEY", "") or settings.SECRET_KEY).encode()
+    return hmac.new(key, number.encode(), hashlib.sha256).hexdigest()
 
 
 class Card(TimeStampedModel):
@@ -17,7 +26,8 @@ class Card(TimeStampedModel):
 
     account = models.ForeignKey(BankAccount, on_delete=models.CASCADE, related_name="cards")
     card_type = models.CharField(max_length=10, choices=CardType.choices)
-    card_number = models.CharField(max_length=16, unique=True, editable=False)
+    pan_hash = models.CharField(max_length=64, unique=True, editable=False)
+    last4 = models.CharField(max_length=4, editable=False)
     cvv_hash = models.CharField(max_length=128, editable=False)
     cardholder_name = models.CharField(max_length=120)
     expiry_month = models.PositiveSmallIntegerField()
@@ -32,10 +42,6 @@ class Card(TimeStampedModel):
 
     def __str__(self) -> str:
         return f"{self.masked_number} ({self.card_type})"
-
-    @property
-    def last4(self) -> str:
-        return self.card_number[-4:]
 
     @property
     def masked_number(self) -> str:

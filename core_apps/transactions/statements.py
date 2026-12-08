@@ -30,7 +30,7 @@ def build_statement_pdf(account, transactions, date_from=None, date_to=None) -> 
         Paragraph("Account Statement", styles["Title"]),
         Paragraph(f"Account: <b>{account.account_number}</b> ({account.get_account_type_display()}, {account.currency})",
                   styles["Normal"]),
-        Paragraph(f"Holder: {account.owner.full_name or account.owner.email}", styles["Normal"]),
+        Paragraph(f"Holder: {account.customer.full_name or account.customer.email}", styles["Normal"]),
         Paragraph(f"Period: {period}", styles["Normal"]),
         Paragraph(f"Generated: {timezone.now():%Y-%m-%d %H:%M UTC}", styles["Normal"]),
         Paragraph(f"Current balance: <b>{account.balance} {account.currency}</b>", styles["Normal"]),

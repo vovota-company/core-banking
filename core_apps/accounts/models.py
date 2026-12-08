@@ -27,7 +27,15 @@ class BankAccount(TimeStampedModel):
         FROZEN = "frozen", "Frozen"
         CLOSED = "closed", "Closed"
 
-    owner = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="accounts")
+    customer = models.ForeignKey("customers.Customer", on_delete=models.PROTECT, related_name="accounts",
+                                 help_text="The legal account holder (CIF)")
+    # Mobile banking: at most ONE login per account (a FK on the account makes a second owner impossible).
+    # Set only by a banker, and only to a login whose email equals customer.email. See accounts/services.py.
+    mobile_user = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.PROTECT,
+                                    related_name="mobile_accounts")
+    mobile_linked_at = models.DateTimeField(null=True, blank=True)
+    mobile_linked_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.PROTECT,
+                                         related_name="+")
     name = models.CharField(max_length=80, blank=True)
     account_number = models.CharField(max_length=10, unique=True, editable=False)
     account_type = models.CharField(max_length=10, choices=AccountType.choices, default=AccountType.SAVINGS)

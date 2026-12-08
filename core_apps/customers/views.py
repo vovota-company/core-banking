@@ -1,30 +1,33 @@
 from django.contrib import messages
 from django.core.paginator import Paginator
 from django.db.models import Q
+from django.http import FileResponse, Http404
 from django.shortcuts import get_object_or_404, redirect, render
+from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_POST
 
+from core_apps.accounts import services as account_services
 from core_apps.accounts.models import BankAccount
 from core_apps.approvals import services as approvals
 from core_apps.portal.audit import audit
 from core_apps.portal.rbac import has_perm, require_perm
-from core_apps.users.models import User
 
 from . import services
-from .forms import AccountOpenForm, AccountStatusForm, CaptureForm, DecisionForm, ReviewForm
-from .models import KYCCase
+from .forms import (AccountOpenForm, AccountStatusForm, CaptureForm, DecisionForm, DocumentsForm, MobileLinkForm,
+                    MobileUnlinkForm, ReviewForm)
+from .models import Customer, KYCCase
 
 S = KYCCase.Status
 
 
 @require_perm("customers.view")
 def customer_list(request):
-    qs = User.objects.filter(role=User.Role.CUSTOMER)
+    qs = Customer.objects.all()
     q = request.GET.get("q", "").strip()
     for term in q.split():
         qs = qs.filter(Q(email__icontains=term) | Q(first_name__icontains=term) | Q(last_name__icontains=term)
                        | Q(phone_number__icontains=term) | Q(kyc_cases__id_number__icontains=term)
-                       | Q(accounts__account_number__icontains=term))
+                       | Q(cif_number__icontains=term) | Q(accounts__account_number__icontains=term))
     page = Paginator(qs.distinct().order_by("last_name", "first_name"), 25).get_page(request.GET.get("page"))
     latest = {c.customer_id: c for c in KYCCase.objects.filter(customer__in=[u.pk for u in page]).order_by("created_at")}
     for user in page:
@@ -34,9 +37,10 @@ def customer_list(request):
 
 @require_perm("customers.view")
 def customer_detail(request, pk):
-    customer = get_object_or_404(User, pk=pk, role=User.Role.CUSTOMER)
+    customer = get_object_or_404(Customer, pk=pk)
     cases = list(customer.kyc_cases.select_related("captured_by", "reviewed_by", "decided_by"))
-    accounts = customer.accounts.all() if has_perm(request.user, "accounts.view") else None
+    accounts = (customer.accounts.select_related("mobile_user", "mobile_linked_by")
+                if has_perm(request.user, "accounts.view") else None)
     audit(request, "customer_view", object_type="customer", object_id=str(customer.pk), detail=customer.email)
     return render(request, "customers/detail.html", {
         "customer": customer, "cases": cases, "case": cases[0] if cases else None, "accounts": accounts})
@@ -44,10 +48,14 @@ def customer_detail(request, pk):
 
 @require_perm("customers.capture")
 def capture(request):
-    form = CaptureForm(request.POST or None)
+    form = CaptureForm(request.POST or None, request.FILES or None)
     if request.method == "POST" and form.is_valid():
         user_data, case_data = form.split()
-        case = services.capture(maker=request.user, user_data=user_data, case_data=case_data, request=request)
+        try:
+            case = services.capture(maker=request.user, user_data=user_data, case_data=case_data, request=request)
+        except services.KYCError as exc:
+            messages.error(request, str(exc))
+            return render(request, "customers/capture.html", {"form": form})
         if case.duplicate_of_id:
             messages.warning(request, "A possible duplicate customer was detected and flagged for the analyst.")
         messages.success(request, f"Application {case.reference} captured and sent to KYC review.")
@@ -79,6 +87,8 @@ def kyc_detail(request, reference):
         "case": case, "can_review": can_review, "can_decide": can_decide, "can_resubmit": can_resubmit,
         "review_form": ReviewForm(case=case) if can_review else None,
         "decision_form": DecisionForm() if can_decide else None,
+        "documents_form": DocumentsForm() if can_resubmit else None,
+        "can_see_documents": has_perm(user, "kyc.documents"),
         "confirmed": case.screening_result == KYCCase.Screening.CONFIRMED})
 
 
@@ -121,8 +131,12 @@ def kyc_decide(request, reference):
 @require_perm("customers.capture")
 def kyc_resubmit(request, reference):
     case = get_object_or_404(KYCCase, reference=reference)
+    form = DocumentsForm(request.POST, request.FILES)
+    if not form.is_valid():
+        messages.error(request, "; ".join(f"{k}: {' '.join(v)}" for k, v in form.errors.items()))
+        return redirect("customers:kyc_detail", reference=reference)
     try:
-        services.resubmit(case, request.user, request)
+        services.resubmit(case, request.user, request, **{k: v for k, v in form.cleaned_data.items() if v})
     except services.KYCError as exc:
         messages.error(request, str(exc))
     else:
@@ -132,11 +146,14 @@ def kyc_resubmit(request, reference):
 
 @require_perm("accounts.open_request")
 def account_open(request, pk):
-    customer = get_object_or_404(User, pk=pk, role=User.Role.CUSTOMER)
-    case = customer.kyc_cases.first()
+    customer = get_object_or_404(Customer, pk=pk)
+    case = customer.latest_kyc
     form = AccountOpenForm(request.POST or None)
     if case is None or not case.is_valid:
         messages.error(request, "Accounts can only be opened for customers with verified, unexpired KYC.")
+        return redirect("customers:detail", pk=customer.pk)
+    if not case.has_documents:
+        messages.error(request, "The ID / passport picture and the signature picture must be on file first.")
         return redirect("customers:detail", pk=customer.pk)
     if request.method == "POST" and form.is_valid():
         d = form.cleaned_data
@@ -151,7 +168,7 @@ def account_open(request, pk):
 
 @require_perm("accounts.restrict_request")
 def account_status(request, pk):
-    account = get_object_or_404(BankAccount.objects.select_related("owner"), pk=pk)
+    account = get_object_or_404(BankAccount.objects.select_related("customer"), pk=pk)
     form = AccountStatusForm(request.POST or None)
     if request.method == "POST" and form.is_valid():
         d = form.cleaned_data
@@ -162,3 +179,65 @@ def account_status(request, pk):
         messages.success(request, f"Submitted for approval as {req.reference}.")
         return redirect("approvals:detail", reference=req.reference)
     return render(request, "customers/account_status.html", {"form": form, "account": account})
+
+
+# ------------------------------------------------------------------ KYC document images
+DOCUMENT_FIELDS = {"id": "id_document_image", "signature": "signature_image"}
+
+
+@never_cache
+@require_perm("kyc.documents", "teller.cash")
+def kyc_document(request, reference, kind):
+    """Stream a KYC picture to staff. ID pictures need kyc.documents; tellers may see the signature
+    specimen (to verify a withdrawal slip). Every view is audited; files have no public URL."""
+    if kind not in DOCUMENT_FIELDS:
+        raise Http404
+    if kind == "id" and not has_perm(request.user, "kyc.documents"):
+        audit(request, "access_denied", success=False, detail=request.path[:255],
+              failure_reason="Missing permission: kyc.documents")
+        return render(request, "portal/forbidden.html", status=403)
+    case = get_object_or_404(KYCCase, reference=reference)
+    f = getattr(case, DOCUMENT_FIELDS[kind])
+    if not f:
+        raise Http404
+    audit(request, "kyc_document_view", object_type="kyc", object_id=str(case.pk), reference=case.reference,
+          detail=kind)
+    response = FileResponse(f.open("rb"))
+    response["Content-Disposition"] = "inline"
+    response["X-Content-Type-Options"] = "nosniff"
+    response["Cache-Control"] = "no-store, private"
+    return response
+
+
+# ------------------------------------------------------------------ mobile banking link (banker only)
+@require_POST
+@require_perm("accounts.link_mobile")
+def mobile_link(request, pk):
+    account = get_object_or_404(BankAccount.objects.select_related("customer"), pk=pk)
+    form = MobileLinkForm(request.POST)
+    if not form.is_valid():
+        messages.error(request, "Enter the email of the customer's mobile banking login.")
+    else:
+        try:
+            account_services.link_mobile_user(account=account, email=form.cleaned_data["email"],
+                                              banker=request.user, request=request)
+        except account_services.MobileLinkError as exc:
+            messages.error(request, str(exc.detail))
+        else:
+            messages.success(request, f"Account {account.account_number} is now available in mobile banking.")
+    return redirect("customers:detail", pk=account.customer_id)
+
+
+@require_POST
+@require_perm("accounts.link_mobile")
+def mobile_unlink(request, pk):
+    account = get_object_or_404(BankAccount, pk=pk)
+    form = MobileUnlinkForm(request.POST)
+    try:
+        account_services.unlink_mobile_user(account=account, banker=request.user,
+                                            reason=form.data.get("reason", ""), request=request)
+    except account_services.MobileLinkError as exc:
+        messages.error(request, str(exc.detail))
+    else:
+        messages.success(request, f"Mobile banking access removed from account {account.account_number}.")
+    return redirect("customers:detail", pk=account.customer_id)
