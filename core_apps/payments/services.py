@@ -19,6 +19,7 @@ from pathlib import Path
 
 from django.conf import settings
 from django.db import IntegrityError, transaction
+from django.db.models import Q
 from django.utils import timezone
 
 from core_apps.accounts.models import BankAccount
@@ -30,8 +31,8 @@ from core_apps.ledger.models import Journal
 from core_apps.transactions import services as money
 
 from . import iso20022 as iso
-from .iso20022 import cancellation, common, pacs002, pacs004, pacs008, pacs009
-from .models import CorrespondentAccount, Payment, SwiftMessage
+from .iso20022 import cancellation, common, pacs002, pacs004, pacs008, pacs009, statements
+from .models import CorrespondentAccount, NostroStatement, Payment, StatementEntry, SwiftMessage
 
 S = Payment.Status
 M = SwiftMessage
@@ -407,6 +408,8 @@ def import_message(*, maker, data: bytes, filename: str = "", request=None) -> I
         return _import_pacs004(d, maker=maker, data=data, filename=filename, request=request)
     if d.name == "camt.056":
         return _import_camt056(d, maker=maker, data=data, filename=filename, request=request)
+    if d.name in ("camt.053", "camt.054"):
+        return _import_statement(d, maker=maker, data=data, filename=filename, request=request)
     if d.name == "camt.029":
         return _import_camt029(d, maker=maker, data=data, filename=filename, request=request)
     raise iso.IsoError(f"{d.name} ({iso.DESCRIPTIONS.get(d.name, '')}) can be translated but not imported yet.")
@@ -1020,3 +1023,171 @@ def _import_camt029(d, *, maker, data, filename, request) -> ImportResult:
               object_id=str(payment.pk), reference=payment.reference, detail=payment.note)
     result.message.save()
     return result
+
+
+
+# ------------------------------------------------------------------ nostro statements and reconciliation
+OUT_ON_NOSTRO = (S.RELEASED, S.TRANSMITTED, S.COMPLETED, S.REJECTED_REMOTE, S.RETURNED_REMOTE, S.REFUND_PENDING,
+                 S.REFUNDED)
+RETURN_BACK = (S.RETURNED_REMOTE, S.REFUND_PENDING, S.REFUNDED)
+
+
+def _statement_account(st, sender):
+    qs = CorrespondentAccount.objects.filter(kind=CorrespondentAccount.Kind.NOSTRO, account_number=st.account)
+    if st.currency:
+        qs = qs.filter(currency=st.currency)
+    bic = (st.servicer_bic or sender or "")[:8]
+    return (qs.filter(bic__startswith=bic).first() if bic else None) or (qs.first() if qs.count() == 1 else None)
+
+
+def _candidates(corr: CorrespondentAccount, entry: StatementEntry):
+    taken = StatementEntry.objects.filter(match_status__in=[StatementEntry.Match.AUTO, StatementEntry.Match.MANUAL],
+                                          payment__isnull=False).values("payment_id")
+    base = Payment.objects.filter(currency=entry.currency).exclude(pk__in=taken)
+    via = Q(correspondent=corr) | Q(instructed_agent_bic__startswith=corr.bic[:8]) | Q(
+        instructing_agent_bic__startswith=corr.bic[:8])
+    if entry.is_credit:
+        return [(p, p.amount) for p in base.filter(via, direction=Payment.Direction.INCOMING,
+                                                   status__in=[S.RECEIVED, S.PENDING_CREDIT, S.CREDITED])] + \
+               [(p, p.return_amount) for p in base.filter(via, direction=Payment.Direction.OUTGOING,
+                                                         status__in=RETURN_BACK)]
+    return [(p, p.amount) for p in base.filter(via, direction=Payment.Direction.OUTGOING, status__in=OUT_ON_NOSTRO)] + \
+           [(p, p.return_amount) for p in base.filter(via, direction=Payment.Direction.INCOMING, status=S.RETURNED)]
+
+
+def auto_match(entry: StatementEntry, corr: CorrespondentAccount) -> bool:
+    """Match on the references the correspondent echoed back, and the exact amount."""
+    for payment, amount in _candidates(corr, entry):
+        if amount != entry.amount:
+            continue
+        refs = (entry.uetr and entry.uetr == payment.uetr) \
+            or (entry.instruction_id and entry.instruction_id in (payment.reference, payment.instruction_id)) \
+            or (entry.end_to_end_id and entry.end_to_end_id not in ("", "NOTPROVIDED")
+                and entry.end_to_end_id == payment.end_to_end_id)
+        if refs:
+            entry.payment, entry.match_status, entry.matched_at = payment, StatementEntry.Match.AUTO, timezone.now()
+            entry.save()
+            return True
+    return False
+
+
+def _import_statement(d, *, maker, data, filename, request) -> ImportResult:
+    st = statements.parse(data, detected=d)
+    sender = (st.header.get("from_bic") or st.servicer_bic).upper()
+    corr = _statement_account(st, sender)
+    if corr is None:
+        raise iso.IsoError(f"No nostro account {st.account} ({st.currency}) at {st.servicer_bic or sender or '?'} is set "
+                           "up under Correspondent accounts. Add it, then import the statement again.")
+    result = ImportResult()
+    result.message = _store_incoming(d=d, message_id=st.message_id, counterparty=sender, data=data, filename=filename,
+                                     maker=maker, request=request,
+                                     summary=f"{d.name} {corr.bic} {corr.currency} {len(st.entries)} entries")
+    stmt = NostroStatement.objects.create(
+        message=result.message, kind=d.name, correspondent=corr, statement_id=st.statement_id[:35],
+        from_date=st.from_date, to_date=st.to_date, opening_balance=st.balance("OPBD") or st.balance("PRCD"),
+        closing_balance=st.balance("CLBD"))
+    matched = 0
+    for e in st.entries:
+        if e.status not in ("BOOK", ""):
+            continue  # pending / information entries are not reconciled
+        entry = StatementEntry.objects.create(
+            statement=stmt, amount=e.amount, currency=e.currency or corr.currency, is_credit=e.credit,
+            booking_date=e.booking_date, value_date=e.value_date, servicer_ref=e.servicer_ref[:35], uetr=e.uetr[:36],
+            end_to_end_id=e.end_to_end_id[:35], instruction_id=e.instruction_id[:35], info=e.info[:255])
+        matched += auto_match(entry, corr)
+    open_count = stmt.entries.filter(match_status=StatementEntry.Match.UNMATCHED).count()
+    result.message.status = M.Status.NEEDS_ACTION if open_count else M.Status.PROCESSED
+    result.message.save()
+    result.lines.append(f"{d.name} for {corr}: {stmt.entries.count()} entries, {matched} matched automatically, "
+                        f"{open_count} to reconcile.")
+    audit(request, "nostro_statement_imported", actor=maker, object_type="statement", object_id=str(stmt.pk),
+          reference=st.message_id[:40], detail=result.lines[-1])
+    return result
+
+
+def _refresh_statement_message(entry: StatementEntry) -> None:
+    stmt = entry.statement
+    if not stmt.entries.filter(match_status=StatementEntry.Match.UNMATCHED).exists():
+        SwiftMessage.objects.filter(pk=stmt.message_id).update(status=M.Status.PROCESSED)
+
+
+@transaction.atomic
+def match_entry(entry: StatementEntry, *, payment_reference: str, user, request=None) -> StatementEntry:
+    entry = StatementEntry.objects.select_for_update().select_related("statement__correspondent").get(pk=entry.pk)
+    if entry.match_status != StatementEntry.Match.UNMATCHED:
+        raise PaymentError("This entry is already reconciled.")
+    choices = {p.reference: amount for p, amount in _candidates(entry.statement.correspondent, entry)}
+    if payment_reference not in choices:
+        raise PaymentError("That payment cannot be matched with this entry (other account, direction or already "
+                           "matched).")
+    if choices[payment_reference] != entry.amount:
+        raise PaymentError(f"Amounts differ ({choices[payment_reference]} vs {entry.amount}): book the difference "
+                           "(e.g. charges) separately, or explain the entry.")
+    entry.payment = Payment.objects.get(reference=payment_reference)
+    entry.match_status, entry.matched_by, entry.matched_at = StatementEntry.Match.MANUAL, user, timezone.now()
+    entry.save()
+    _refresh_statement_message(entry)
+    audit(request, "nostro_entry_matched", actor=user, object_type="statement_entry", object_id=str(entry.pk),
+          reference=payment_reference, detail=f"{entry.signed} {entry.currency}")
+    return entry
+
+
+@transaction.atomic
+def explain_entry(entry: StatementEntry, *, user, explanation: str, book_to_gl: str = "", request=None) -> StatementEntry:
+    """Close an entry that is not a payment. With book_to_gl, a manual journal (nostro against that GL account)
+    is sent for approval, e.g. correspondent charges (5020) or interest received (4020)."""
+    entry = StatementEntry.objects.select_for_update().select_related("statement__correspondent").get(pk=entry.pk)
+    if entry.match_status != StatementEntry.Match.UNMATCHED:
+        raise PaymentError("This entry is already reconciled.")
+    if not explanation.strip():
+        raise PaymentError("Say what this entry is.")
+    corr = entry.statement.correspondent
+    note = explanation.strip()
+    if book_to_gl:
+        if book_to_gl == corr.gl_code:
+            raise PaymentError("Choose the other side of the booking, not the nostro itself.")
+        nostro_line = {"account": corr.gl_code, "debit": str(entry.amount) if entry.is_credit else "",
+                       "credit": "" if entry.is_credit else str(entry.amount), "memo": f"Nostro {corr.bic}"}
+        other_line = {"account": book_to_gl, "debit": "" if entry.is_credit else str(entry.amount),
+                      "credit": str(entry.amount) if entry.is_credit else "", "memo": note[:120]}
+        req = approvals.create_request(
+            kind="manual_journal", maker=user, request=request, amount=entry.amount, currency=entry.currency,
+            summary=f"Nostro {corr.bic} statement entry: {note}"[:255],
+            payload={"description": f"Nostro {corr.bic} {entry.booking_date}: {note}"[:200],
+                     "currency": entry.currency, "document_ref": entry.servicer_ref or f"STMT-ENTRY-{entry.pk}",
+                     "lines": [nostro_line, other_line]})
+        note = f"{note} (journal {req.reference} for approval)"
+    entry.match_status, entry.explanation = StatementEntry.Match.EXPLAINED, note[:255]
+    entry.matched_by, entry.matched_at = user, timezone.now()
+    entry.save()
+    _refresh_statement_message(entry)
+    audit(request, "nostro_entry_explained", actor=user, object_type="statement_entry", object_id=str(entry.pk),
+          detail=note)
+    return entry
+
+
+def reconciliation(corr: CorrespondentAccount) -> dict:
+    """What a person needs to reconcile one nostro: open statement entries, our postings the bank has not shown
+    yet, and the statement closing balance against our GL."""
+    from django.db.models import Sum
+
+    from core_apps.ledger.models import JournalLine
+
+    latest = corr.statements.exclude(closing_balance=None).order_by("-to_date", "-created_at").first()
+    gl = JournalLine.objects.filter(account__code=corr.gl_code, journal__currency=corr.currency)
+    if latest and latest.to_date:
+        gl = gl.filter(journal__posting_date__lte=latest.to_date)
+    totals = gl.aggregate(d=Sum("debit"), c=Sum("credit"))
+    gl_balance = (totals["d"] or Decimal("0")) - (totals["c"] or Decimal("0"))
+    matched_ids = StatementEntry.objects.filter(payment__isnull=False).values("payment_id")
+    via = Q(correspondent=corr) | Q(instructed_agent_bic__startswith=corr.bic[:8])
+    not_on_statement = Payment.objects.filter(via, currency=corr.currency, direction=Payment.Direction.OUTGOING,
+                                              status__in=OUT_ON_NOSTRO).exclude(pk__in=matched_ids)
+    return {
+        "open_entries": StatementEntry.objects.filter(statement__correspondent=corr,
+                                                      match_status=StatementEntry.Match.UNMATCHED)
+        .select_related("statement"),
+        "not_on_statement": not_on_statement,
+        "latest": latest, "gl_balance": gl_balance,
+        "difference": (latest.closing_balance - gl_balance) if latest else None,
+    }

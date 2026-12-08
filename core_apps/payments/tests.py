@@ -620,7 +620,7 @@ class ReturnsAndRecallsTests(PaymentsBase):
 from core_apps.ledger.models import ChartAccount  # noqa: E402
 
 from .iso20022 import pacs009  # noqa: E402
-from .models import CorrespondentAccount  # noqa: E402
+from .models import CorrespondentAccount, StatementEntry  # noqa: E402
 
 
 class Pacs009AndCorrespondentTests(PaymentsBase):
@@ -754,3 +754,85 @@ class Pacs009AndCorrespondentTests(PaymentsBase):
         self.assertEqual(payment.status, Payment.Status.CREDITED)
         self.assertEqual(self.journal_lines(payment.reference),
                          {("2040", Decimal("1500.00"), Decimal("0")), ("4010", Decimal("0"), Decimal("1500.00"))})
+
+
+def camt053(entries, *, account="36001234", servicer="CITIUS33", msg_id="CITI-STMT-1", closing="9575.00"):
+    ntry = "".join(f"""<Ntry><Amt Ccy="USD">{amt}</Amt><CdtDbtInd>{ind}</CdtDbtInd><Sts><Cd>BOOK</Cd></Sts>
+      <BookgDt><Dt>2026-12-09</Dt></BookgDt><ValDt><Dt>2026-12-09</Dt></ValDt><AcctSvcrRef>{ref}</AcctSvcrRef>
+      <NtryDtls><TxDtls><Refs>{refs}</Refs></TxDtls></NtryDtls><AddtlNtryInf>{info}</AddtlNtryInf></Ntry>"""
+                   for amt, ind, ref, refs, info in entries)
+    return f"""<?xml version="1.0" encoding="UTF-8"?>
+<Document xmlns="urn:iso:std:iso:20022:tech:xsd:camt.053.001.08"><BkToCstmrStmt>
+ <GrpHdr><MsgId>{msg_id}</MsgId><CreDtTm>2026-12-09T22:00:00Z</CreDtTm></GrpHdr>
+ <Stmt><Id>STMT-20261209</Id><ElctrncSeqNb>12</ElctrncSeqNb><CreDtTm>2026-12-09T22:00:00Z</CreDtTm>
+  <FrToDt><FrDtTm>2026-12-09T00:00:00Z</FrDtTm><ToDtTm>2026-12-09T23:59:59Z</ToDtTm></FrToDt>
+  <Acct><Id><Othr><Id>{account}</Id></Othr></Id><Ccy>USD</Ccy><Svcr><FinInstnId><BICFI>{servicer}</BICFI></FinInstnId></Svcr></Acct>
+  <Bal><Tp><CdOrPrtry><Cd>OPBD</Cd></CdOrPrtry></Tp><Amt Ccy="USD">10000.00</Amt><CdtDbtInd>CRDT</CdtDbtInd><Dt><Dt>2026-12-09</Dt></Dt></Bal>
+  <Bal><Tp><CdOrPrtry><Cd>CLBD</Cd></CdOrPrtry></Tp><Amt Ccy="USD">{closing}</Amt><CdtDbtInd>CRDT</CdtDbtInd><Dt><Dt>2026-12-09</Dt></Dt></Bal>
+  {ntry}
+ </Stmt></BkToCstmrStmt></Document>""".encode()
+
+
+class NostroReconciliationTests(PaymentsBase):
+    def setUp(self):
+        super().setUp()
+        from core_apps.ledger.services import ensure_default_chart
+        ensure_default_chart()
+        ChartAccount.objects.create(code="1031", name="Nostro Citibank NY USD", category="asset")
+        self.nostro = CorrespondentAccount.objects.create(
+            kind="nostro", bic="CITIUS33", bank_name="Citibank NY", currency="USD", account_number="36001234",
+            gl_code="1031", created_by=self.head_ops)
+        self.finance = staff_user("finance_officer", branch=self.ho)
+
+    def test_statement_auto_matches_and_charges_are_booked_with_approval(self):
+        payment = self.prepare(nostro=self.nostro.pk)
+        self.approve(payment)
+        self.upload(camt053([("400.00", "DBIT", "CITI-1", f"<InstrId>{payment.reference}</InstrId><UETR>{payment.uetr}</UETR>", ""),
+                             ("25.00", "DBIT", "CITI-2", "", "Transfer charges")]))
+        message = SwiftMessage.objects.get(msg_type="camt.053")
+        self.assertEqual(message.status, SwiftMessage.Status.NEEDS_ACTION)
+        auto = StatementEntry.objects.get(amount=Decimal("400.00"))
+        self.assertEqual((auto.match_status, auto.payment), ("auto", payment))
+        charge = StatementEntry.objects.get(amount=Decimal("25.00"))
+        self.login(self.finance)
+        res = self.client.get(reverse("payments:reconcile", kwargs={"pk": self.nostro.pk}))
+        self.assertEqual(res.context["latest"].closing_balance, Decimal("9575.00"))
+        self.assertEqual(res.context["gl_balance"], Decimal("-400.00"))
+        self.client.post(reverse("payments:reconcile", kwargs={"pk": self.nostro.pk}), {
+            "entry": charge.pk, "action": "explain", "explanation": "Correspondent charges", "book_to_gl": "5020"})
+        charge.refresh_from_db()
+        self.assertEqual(charge.match_status, "explained")
+        req = ApprovalRequest.objects.get(kind="manual_journal")
+        self.assertEqual({(l["account"], l["debit"], l["credit"]) for l in req.payload["lines"]},
+                         {("1031", "", "25.00"), ("5020", "25.00", "")})
+        message.refresh_from_db()
+        self.assertEqual(message.status, SwiftMessage.Status.PROCESSED)
+
+    def test_manual_match_and_wrong_amount_refused(self):
+        payment = self.prepare(nostro=self.nostro.pk)
+        self.approve(payment)
+        self.upload(camt053([("400.00", "DBIT", "CITI-9", "", "Payment"), ("399.00", "DBIT", "CITI-10", "", "")],
+                            msg_id="CITI-STMT-2"))
+        good, bad = StatementEntry.objects.order_by("-amount")
+        self.assertEqual(good.match_status, "unmatched")
+        self.login(self.officer)
+        url = reverse("payments:reconcile", kwargs={"pk": self.nostro.pk})
+        self.client.post(url, {"entry": bad.pk, "action": "match", "payment": payment.reference})
+        bad.refresh_from_db()
+        self.assertEqual(bad.match_status, "unmatched")
+        self.client.post(url, {"entry": good.pk, "action": "match", "payment": payment.reference})
+        good.refresh_from_db()
+        self.assertEqual((good.match_status, good.payment), ("manual", payment))
+        self.assertEqual(self.client.get(url).context["not_on_statement"].count(), 0)
+
+    def test_statement_for_unknown_account_is_refused(self):
+        res = self.upload(camt053([], account="999"))
+        self.assertContains(res, "No nostro account")
+        self.assertFalse(SwiftMessage.objects.exists())
+
+    def test_translate_statement(self):
+        self.login(self.officer)
+        res = self.client.post(reverse("payments:translate"), {
+            "file": SimpleUploadedFile("s.xml", camt053([("25.00", "DBIT", "X", "", "Charges")])), "as": "html"})
+        self.assertContains(res, "Closing booked balance")
+        self.assertContains(res, "Charges")

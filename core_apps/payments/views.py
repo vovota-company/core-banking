@@ -27,7 +27,7 @@ from . import iso20022 as iso
 from . import services
 from .forms import (BankTransferForm, BookingForm, CorrespondentForm, CreditForm, DeclineForm, OutgoingPaymentForm,
                     RecallForm, RefuseRecallForm, ReturnForm, TransmittedForm, XmlUploadForm)
-from .models import CorrespondentAccount, Payment, SwiftMessage
+from .models import CorrespondentAccount, Payment, StatementEntry, SwiftMessage
 
 S = Payment.Status
 
@@ -467,3 +467,32 @@ def correspondents(request):
             return redirect("payments:correspondents")
     return render(request, "payments/correspondents.html", {
         "items": CorrespondentAccount.objects.all(), "form": form, "can_manage": can_manage})
+
+
+
+@require_perm("payments.view", "payments.reconcile")
+def reconcile(request, pk):
+    corr = get_object_or_404(CorrespondentAccount, pk=pk)
+    can = has_perm(request.user, "payments.reconcile")
+    if request.method == "POST":
+        if not can:
+            return render(request, "portal/forbidden.html", status=403)
+        entry = get_object_or_404(StatementEntry, pk=request.POST.get("entry"), statement__correspondent=corr)
+        try:
+            if request.POST.get("action") == "match":
+                services.match_entry(entry, payment_reference=request.POST.get("payment", ""), user=request.user,
+                                     request=request)
+                messages.success(request, "Entry matched.")
+            else:
+                services.explain_entry(entry, user=request.user, explanation=request.POST.get("explanation", ""),
+                                       book_to_gl=request.POST.get("book_to_gl", ""), request=request)
+                messages.success(request, "Entry explained.")
+        except BankingError as exc:
+            messages.error(request, str(exc.detail))
+        return redirect("payments:reconcile", pk=corr.pk)
+    data = services.reconciliation(corr)
+    rows = [(e, [p for p, amount in services._candidates(corr, e) if amount == e.amount]) for e in data["open_entries"]]
+    from .forms import _gl_choices
+
+    return render(request, "payments/reconcile.html", {"corr": corr, "rows": rows, "can": can,
+                                                       "gl_choices": _gl_choices(), **data})

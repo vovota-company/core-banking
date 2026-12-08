@@ -229,3 +229,57 @@ class SwiftMessage(TimeStampedModel):
     @property
     def filename(self) -> str:
         return f"{self.msg_type.replace('.', '')}_{self.reference}.xml"
+
+
+class NostroStatement(TimeStampedModel):
+    """A camt.053 statement or camt.054 notification a correspondent sent for one of our accounts."""
+
+    message = models.OneToOneField(SwiftMessage, on_delete=models.PROTECT, related_name="statement")
+    kind = models.CharField(max_length=8)  # camt.053 / camt.054
+    correspondent = models.ForeignKey(CorrespondentAccount, on_delete=models.PROTECT, related_name="statements")
+    statement_id = models.CharField(max_length=35, blank=True)
+    from_date = models.DateField(null=True, blank=True)
+    to_date = models.DateField(null=True, blank=True)
+    opening_balance = models.DecimalField(max_digits=18, decimal_places=2, null=True, blank=True)
+    closing_balance = models.DecimalField(max_digits=18, decimal_places=2, null=True, blank=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+
+    def __str__(self) -> str:
+        return f"{self.kind} {self.statement_id} {self.correspondent}"
+
+
+class StatementEntry(models.Model):
+    """One booking on a nostro statement, and what it was reconciled with."""
+
+    class Match(models.TextChoices):
+        UNMATCHED = "unmatched", "Not reconciled"
+        AUTO = "auto", "Matched automatically"
+        MANUAL = "manual", "Matched by hand"
+        EXPLAINED = "explained", "Explained (no payment)"
+
+    statement = models.ForeignKey(NostroStatement, on_delete=models.PROTECT, related_name="entries")
+    amount = models.DecimalField(max_digits=18, decimal_places=2)
+    currency = models.CharField(max_length=3)
+    is_credit = models.BooleanField()
+    booking_date = models.DateField(null=True, blank=True)
+    value_date = models.DateField(null=True, blank=True)
+    servicer_ref = models.CharField(max_length=35, blank=True)
+    uetr = models.CharField(max_length=36, blank=True, db_index=True)
+    end_to_end_id = models.CharField(max_length=35, blank=True)
+    instruction_id = models.CharField(max_length=35, blank=True)
+    info = models.CharField(max_length=255, blank=True)
+    match_status = models.CharField(max_length=10, choices=Match.choices, default=Match.UNMATCHED, db_index=True)
+    payment = models.ForeignKey(Payment, null=True, blank=True, on_delete=models.PROTECT, related_name="statement_entries")
+    explanation = models.CharField(max_length=255, blank=True)
+    matched_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.PROTECT,
+                                   related_name="+")
+    matched_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ["booking_date", "pk"]
+
+    @property
+    def signed(self):
+        return self.amount if self.is_credit else -self.amount
