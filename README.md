@@ -15,6 +15,7 @@ No Docker. Just a Python venv.
 python3.13 -m venv .venv
 source .venv/bin/activate              # Windows: .venv\Scripts\activate
 pip install -r requirements/local.txt
+cp .envs/.env.example .envs/.env.local   # then set a real SECRET_KEY; this file is never committed
 python manage.py migrate
 python manage.py seed_demo             # demo branches, one user per role, 2 customers (development only)
 python manage.py runserver

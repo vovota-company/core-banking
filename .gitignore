@@ -1,0 +1,23 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Local data and secrets: never commit
+db.sqlite3
+db.sqlite3-journal
+db.sqlite3-wal
+db.sqlite3-shm
+.envs/.env.local
+.env
+media/
+staticfiles/
+
+# OS / editors
+.DS_Store
+.idea/
+.vscode/
