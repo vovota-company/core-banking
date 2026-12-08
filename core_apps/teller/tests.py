@@ -2,8 +2,7 @@ from decimal import Decimal
 
 from django.urls import reverse
 
-from core_apps.accounts.models import BankAccount
-from core_apps.common.testing import TEST_PASSWORD, BankingTestCase
+from core_apps.common.testing import TEST_PASSWORD, BankingTestCase, open_account
 from core_apps.approvals.models import ApprovalRequest
 from core_apps.teller.models import TellerAction, TillSession
 from core_apps.users.models import Branch
@@ -18,9 +17,8 @@ class TellerPortalTests(BankingTestCase):
         self.supervisor = self.make_user("boss@bank.test", role="branch_manager", branch=self.branch)
         self.till = TillSession.objects.create(teller=self.teller, branch=self.branch, opening_float={"USD": "5000.00"})
         self.customer = self.make_user("cust@example.com", first_name="Cathy", last_name="Customer")
-        self.acct = BankAccount.objects.create(owner=self.customer, balance=Decimal("1000.00"))
-        self.other = BankAccount.objects.create(
-            owner=self.make_user("other@example.com", first_name="Olga"), balance=Decimal("10.00"))
+        self.acct = open_account(self.customer, balance=Decimal("1000.00"))
+        self.other = open_account(self.make_user("other@example.com", first_name="Olga"), balance=Decimal("10.00"))
 
     # -- helpers -----------------------------------------------------------
     def login(self, email="teller@bank.test"):

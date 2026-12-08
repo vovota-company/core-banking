@@ -70,6 +70,21 @@ def _flag_if_suspicious(txn: Transaction, actor, ip) -> None:
             )
 
 
+def _require_teller(channel: str, actor) -> None:
+    """Cash only enters or leaves the bank at a teller counter. Mobile customers can never create money."""
+    if channel != Transaction.Channel.TELLER or actor is None or getattr(actor, "role", "customer") == "customer":
+        raise BankingError("Cash deposits and withdrawals can only be posted by a teller at a branch.")
+
+
+def _require_mobile_owner(channel: str, source: BankAccount, actor) -> None:
+    if channel == Transaction.Channel.ONLINE and (actor is None or source.mobile_user_id != actor.pk):
+        raise BankingError("You can only transfer from an account linked to your mobile banking.")
+
+
+def _branch(channel: str, actor):
+    return getattr(actor, "branch", None) if channel == Transaction.Channel.TELLER else None
+
+
 def _save(account: BankAccount) -> None:
     account.save(update_fields=["balance", "updated_at"])
 
@@ -77,8 +92,9 @@ def _save(account: BankAccount) -> None:
 @db_transaction.atomic
 def deposit(
     *, account_id, amount: Decimal, actor, description: str = "", ip=None,
-    channel: str = Transaction.Channel.ONLINE,
+    channel: str = Transaction.Channel.TELLER,
 ) -> Transaction:
+    _require_teller(channel, actor)
     account = _lock_accounts(account_id)[account_id]
     _require_active(account)
     account.balance += amount
@@ -92,6 +108,7 @@ def deposit(
         description=description,
         created_by=actor,
         channel=channel,
+        branch=_branch(channel, actor),
     )
     post_customer_transaction(txn)  # double-entry journal, same DB transaction
     _flag_if_suspicious(txn, actor, ip)
@@ -101,8 +118,9 @@ def deposit(
 @db_transaction.atomic
 def withdraw(
     *, account_id, amount: Decimal, actor, description: str = "", ip=None,
-    channel: str = Transaction.Channel.ONLINE,
+    channel: str = Transaction.Channel.TELLER,
 ) -> Transaction:
+    _require_teller(channel, actor)
     account = _lock_accounts(account_id)[account_id]
     _require_active(account)
     if account.balance < amount:
@@ -119,6 +137,7 @@ def withdraw(
         description=description,
         created_by=actor,
         channel=channel,
+        branch=_branch(channel, actor),
     )
     post_customer_transaction(txn)  # double-entry journal, same DB transaction
     _flag_if_suspicious(txn, actor, ip)
@@ -134,6 +153,7 @@ def transfer(
         raise BankingError("Source and destination accounts must differ.")
     locked = _lock_accounts(source_id, destination_id)
     source, destination = locked[source_id], locked[destination_id]
+    _require_mobile_owner(channel, source, actor)
     _require_active(source)
     _require_active(destination)
     if source.currency != destination.currency:
@@ -156,6 +176,7 @@ def transfer(
         description=description,
         created_by=actor,
         channel=channel,
+        branch=_branch(channel, actor),
     )
     post_customer_transaction(txn)  # double-entry journal, same DB transaction
     _flag_if_suspicious(txn, actor, ip)

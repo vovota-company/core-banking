@@ -4,6 +4,8 @@ from rest_framework.decorators import action
 from rest_framework.exceptions import ValidationError
 from rest_framework.response import Response
 
+from core_apps.common.permissions import IsMobileCustomer
+
 from . import services
 from .models import Card
 from .serializers import CardCreateSerializer, CardLimitSerializer, CardSerializer
@@ -16,14 +18,14 @@ class CardViewSet(
     viewsets.GenericViewSet,
 ):
     serializer_class = CardSerializer
+    permission_classes = [IsMobileCustomer]
     filterset_fields = ["status", "card_type", "account"]
 
     def get_queryset(self):
         if getattr(self, "swagger_fake_view", False):
             return Card.objects.none()
-        qs = Card.objects.select_related("account", "account__owner")
-        user = self.request.user
-        return qs if user.is_staff else qs.filter(account__owner=user)
+        return Card.objects.select_related("account", "account__customer").filter(
+            account__mobile_user=self.request.user)
 
     def get_serializer_class(self):
         return CardCreateSerializer if self.action == "create" else CardSerializer
@@ -34,11 +36,11 @@ class CardViewSet(
         serializer = CardCreateSerializer(data=request.data, context=self.get_serializer_context())
         serializer.is_valid(raise_exception=True)
         data = serializer.validated_data
-        card, cvv = services.issue_card(
+        card, number, cvv = services.issue_card(
             account=data["account"], card_type=data["card_type"], daily_limit=data.get("daily_limit")
         )
         payload = CardSerializer(card, context=self.get_serializer_context()).data
-        payload = {**payload, "card_number": card.card_number, "cvv": cvv}
+        payload = {**payload, "card_number": number, "cvv": cvv}
         return Response(payload, status=status.HTTP_201_CREATED)
 
     @extend_schema(request=None, responses=CardSerializer)

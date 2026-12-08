@@ -29,7 +29,7 @@ class Branch(TimeStampedModel):
 
 class User(AbstractBaseUser, PermissionsMixin, TimeStampedModel):
     class Role(models.TextChoices):
-        CUSTOMER = "customer", "Customer (online banking)"
+        CUSTOMER = "customer", "Customer (mobile banking)"
         TELLER = "teller", "Teller"
         CUSTOMER_SERVICE = "customer_service", "Customer Service Officer"
         KYC_ANALYST = "kyc_analyst", "KYC Analyst"

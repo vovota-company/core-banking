@@ -1,13 +1,18 @@
 from datetime import date
 from decimal import Decimal
+from io import BytesIO
 
 from django.conf import settings
+from django.core.files.base import ContentFile
 from django.core.management.base import BaseCommand, CommandError
+from PIL import Image, ImageDraw
 
 from core_apps.accounts.models import BankAccount
-from core_apps.customers.models import KYCCase
+from core_apps.accounts.services import link_mobile_user
+from core_apps.customers.models import Customer, KYCCase
 from core_apps.ledger.services import ensure_default_chart
 from core_apps.transactions import services as txn
+from core_apps.transactions.models import Transaction
 from core_apps.users.models import Branch, User
 
 DEMO_PASSWORD = "Demo!Passw0rd#2026"
@@ -33,20 +38,44 @@ class Command(BaseCommand):
                 User.objects.create_user(email=email, password=DEMO_PASSWORD, role=role, branch=ho if head else bjm,
                                          first_name=role.replace("_", " ").title(), last_name="Demo",
                                          is_email_verified=True)
-        banker = User.objects.get(email="teller@marov.test")
+        teller = User.objects.get(email="teller@marov.test")
+        banker = User.objects.get(email="customer.service@marov.test")
         for i, (fn, ln) in enumerate([("Aline", "Ndayisenga"), ("Jean", "Niyonzima")], 1):
             email = f"customer{i}@marov.test"
-            if User.objects.filter(email=email).exists():
+            if Customer.objects.filter(email=email).exists():
                 continue
-            c = User.objects.create_user(email=email, password=DEMO_PASSWORD, first_name=fn, last_name=ln,
-                                         is_email_verified=True, country="BI", date_of_birth=date(1990, i, 1))
-            KYCCase.objects.create(
+            # 1. banker onboards the customer at the branch (CIF + KYC with ID and signature pictures)
+            c = Customer.objects.create(first_name=fn, last_name=ln, email=email, country="BI",
+                                        date_of_birth=date(1990, i, 1), branch=bjm, created_by=banker)
+            case = KYCCase(
                 customer=c, status=KYCCase.Status.VERIFIED, id_type="national_id", id_number=f"NID-00{i}",
                 address="Bujumbura", occupation="Trader", source_of_funds="Salary", expected_activity="Savings",
                 captured_by=banker, branch=bjm, reviewed_by=User.objects.get(email="kyc.analyst@marov.test"),
                 decided_by=User.objects.get(email="compliance.officer@marov.test"), risk_rating="low",
                 documents_verified=True, screening_result="clear", next_review_date=date(date.today().year + 3, 1, 1))
-            acct = BankAccount.objects.create(owner=c, currency="USD", account_type="savings")
-            txn.deposit(account_id=acct.pk, amount=Decimal("1000.00"), actor=banker, description="Opening deposit")
+            case.id_document_image.save("id.png", ContentFile(_picture(f"NATIONAL ID  NID-00{i}  {fn} {ln}")),
+                                        save=False)
+            case.signature_image.save("sig.png", ContentFile(_picture(f"{fn[0]}. {ln}", (360, 120))), save=False)
+            case.save()
+            acct = BankAccount.objects.create(customer=c, currency="USD", account_type="savings")
+            # 2. customer registers in the mobile app with the same email; 3. banker links it
+            mobile = User.objects.create_user(email=email, password=DEMO_PASSWORD, first_name=fn, last_name=ln,
+                                              is_email_verified=True, country="BI")
+            link_mobile_user(account=acct, email=email, banker=banker)
+            # 4. opening cash deposit at the counter (shows in the customer's mobile history)
+            txn.deposit(account_id=acct.pk, amount=Decimal("1000.00"), actor=teller, description="Opening deposit",
+                        channel=Transaction.Channel.TELLER)
+            assert mobile.mobile_accounts.filter(pk=acct.pk).exists()
         self.stdout.write(self.style.SUCCESS(
-            f"Demo data ready. Staff logins: <role>@marov.test (e.g. teller@marov.test) / password {DEMO_PASSWORD}"))
+            f"Demo data ready. Staff logins: <role>@marov.test (e.g. teller@marov.test) / password {DEMO_PASSWORD}. "
+            f"Mobile logins: customer1@marov.test, customer2@marov.test / same password."))
+
+
+def _picture(text: str, size=(640, 400)) -> bytes:
+    img = Image.new("RGB", size, "white")
+    draw = ImageDraw.Draw(img)
+    draw.rectangle([4, 4, size[0] - 5, size[1] - 5], outline="black", width=3)
+    draw.text((24, size[1] // 2 - 6), text, fill="black")
+    buf = BytesIO()
+    img.save(buf, format="PNG")
+    return buf.getvalue()

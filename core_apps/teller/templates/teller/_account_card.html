@@ -1,10 +1,14 @@
+{% load portal_tags %}
 <div class="card">
   <h2>{{ title|default:"Account" }}</h2>
   <dl class="kv">
     <dt>Account</dt><dd class="mono">{{ acct.account_number }} <span class="pill {{ acct.status }}">{{ acct.get_status_display }}</span></dd>
-    <dt>Holder</dt><dd>{{ acct.owner.full_name|default:acct.owner.email }}</dd>
-    <dt>Phone / email</dt><dd>{{ acct.owner.phone_number|default:"—" }} · {{ acct.owner.email }}</dd>
+    <dt>Holder</dt><dd>{{ acct.customer.full_name|default:acct.customer.email }}</dd>
+    <dt>CIF</dt><dd class="mono">{{ acct.customer.cif_number }}</dd>
+    <dt>Phone / email</dt><dd>{{ acct.customer.phone_number|default:"—" }} · {{ acct.customer.email }}</dd>
     <dt>Type</dt><dd>{{ acct.get_account_type_display }} · {{ acct.currency }}</dd>
+    <dt>Mobile banking</dt><dd>{% if acct.mobile_user %}Linked to {{ acct.mobile_user.email }}{% else %}Not linked{% endif %}</dd>
+    {% with kyc=acct.customer.latest_kyc %}{% if kyc and kyc.signature_image and request.user|can_any:'kyc.documents,teller.cash' %}<dt>Signature</dt><dd class="noprint"><a href="{% url 'customers:kyc_document' reference=kyc.reference kind='signature' %}" target="_blank" rel="noopener"><img src="{% url 'customers:kyc_document' reference=kyc.reference kind='signature' %}" alt="Specimen signature" style="max-width:240px;max-height:90px;border:1px solid #d5dde6;border-radius:6px;background:#fff"></a><br><small>Compare with the signature on the slip before paying out.</small></dd>{% endif %}{% endwith %}
     <dt>Balance</dt><dd class="big">{{ acct.balance|floatformat:2 }} <small style="display:inline">{{ acct.currency }}</small></dd>
   </dl>
   <p class="noprint"><a href="{% url 'teller:account' account_id=acct.pk %}">Open account page →</a></p>

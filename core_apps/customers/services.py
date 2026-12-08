@@ -5,9 +5,8 @@ from django.db import transaction
 from django.utils import timezone
 
 from core_apps.portal.audit import audit
-from core_apps.users.models import User
 
-from .models import KYCCase
+from .models import Customer, KYCCase
 
 
 class KYCError(Exception):
@@ -16,12 +15,13 @@ class KYCError(Exception):
 
 def find_duplicate(*, first_name, last_name, date_of_birth, id_number, email):
     """FRS 3.2: possible duplicates by ID number or name + date of birth."""
-    match = KYCCase.objects.filter(id_number__iexact=id_number).select_related("customer").first()
+    match = (KYCCase.objects.filter(id_number__iexact=id_number).exclude(customer__email__iexact=email)
+             .select_related("customer").first())
     if match:
         return match.customer
     if date_of_birth:
-        return User.objects.filter(role=User.Role.CUSTOMER, first_name__iexact=first_name,
-                                   last_name__iexact=last_name, date_of_birth=date_of_birth).exclude(email=email).first()
+        return Customer.objects.filter(first_name__iexact=first_name, last_name__iexact=last_name,
+                                       date_of_birth=date_of_birth).exclude(email__iexact=email).first()
     return None
 
 
@@ -34,11 +34,13 @@ def _add_years(d: date, years: int) -> date:
 
 @transaction.atomic
 def capture(*, maker, user_data, case_data, request=None) -> KYCCase:
-    customer = User(role=User.Role.CUSTOMER, is_email_verified=False, **user_data)
-    customer.set_unusable_password()
-    customer.save()
-    dup = find_duplicate(email=customer.email, id_number=case_data["id_number"], **{
+    """Create the customer record (CIF) and its KYC case. No login is created: the customer registers in
+    the mobile app with the same email, and a banker then links that login to the account."""
+    if not (case_data.get("id_document_image") and case_data.get("signature_image")):
+        raise KYCError("Upload the ID / passport picture and the signature picture.")
+    dup = find_duplicate(email=user_data["email"], id_number=case_data["id_number"], **{
         k: user_data.get(k) for k in ("first_name", "last_name", "date_of_birth")})
+    customer = Customer.objects.create(branch=maker.branch, created_by=maker, **user_data)
     case = KYCCase.objects.create(customer=customer, captured_by=maker, branch=maker.branch, duplicate_of=dup,
                                   **case_data)
     audit(request, "kyc_captured", actor=maker, object_type="kyc", object_id=str(case.pk), reference=case.reference,
@@ -53,6 +55,8 @@ def review(case: KYCCase, analyst, data, request=None) -> KYCCase:
         raise KYCError("This case is not awaiting analyst review.")
     if analyst.pk == case.captured_by_id:
         raise KYCError("You captured this application, so you cannot review it (segregation of duties).")
+    if data["documents_verified"] and not case.has_documents:
+        raise KYCError("The ID / passport and signature pictures are missing, so documents cannot be verified.")
     if data["documents_verified"] and (data["risk_rating"] == "high" or data["is_pep"]) and not data["edd_completed"]:
         raise KYCError("High-risk and PEP customers need enhanced due diligence before the case can proceed.")
     case.documents_verified = data["documents_verified"]
@@ -104,11 +108,21 @@ def decide(case: KYCCase, approver, *, approve: bool, note: str, request=None) -
 
 
 @transaction.atomic
-def resubmit(case: KYCCase, maker, request=None) -> KYCCase:
+def resubmit(case: KYCCase, maker, request=None, *, id_document_image=None, signature_image=None) -> KYCCase:
     case = KYCCase.objects.select_for_update().get(pk=case.pk)
     if case.status != KYCCase.Status.INFO_REQUESTED:
         raise KYCError("Only cases with a request for information can be resubmitted.")
+    replaced = []
+    if id_document_image:
+        case.id_document_image = id_document_image
+        replaced.append("ID picture")
+    if signature_image:
+        case.signature_image = signature_image
+        replaced.append("signature")
+    if not case.has_documents:
+        raise KYCError("Upload the ID / passport picture and the signature picture before resubmitting.")
     case.status = KYCCase.Status.PENDING_REVIEW
-    case.save(update_fields=["status", "updated_at"])
-    audit(request, "kyc_resubmitted", actor=maker, object_type="kyc", object_id=str(case.pk), reference=case.reference)
+    case.save()
+    audit(request, "kyc_resubmitted", actor=maker, object_type="kyc", object_id=str(case.pk), reference=case.reference,
+          detail=("replaced " + ", ".join(replaced)) if replaced else "")
     return case

@@ -32,8 +32,8 @@ class CardCreateSerializer(serializers.Serializer):
     )
 
     def validate_account(self, account):
-        user = self.context["request"].user
-        if not user.is_staff and account.owner_id != user.id:
+        # A card is reachable only by the single mobile login a banker linked to its account.
+        if account.mobile_user_id != self.context["request"].user.id:
             raise serializers.ValidationError("Account not found.")
         return account
 

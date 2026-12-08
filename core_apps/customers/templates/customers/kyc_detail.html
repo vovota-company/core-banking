@@ -2,8 +2,9 @@
 {% block title %}{{ case.reference }}{% endblock %}
 {% block content %}
 <h1>{{ case.reference }} <span class="pill {{ case.status }}">{{ case.get_status_display }}</span></h1>
-<p class="sub">{{ case.customer.full_name }} · {{ case.customer.email }}</p>
-{% if case.duplicate_of %}<div class="alert warning">Possible duplicate of existing customer {{ case.duplicate_of.full_name }} ({{ case.duplicate_of.email }}).</div>{% endif %}
+<p class="sub">{{ case.customer.full_name }} · {{ case.customer.email }} · <span class="mono">{{ case.customer.cif_number }}</span></p>
+{% if case.duplicate_of %}<div class="alert warning">Possible duplicate of existing customer {{ case.duplicate_of.full_name }} ({{ case.duplicate_of.email }}, {{ case.duplicate_of.cif_number }}).</div>{% endif %}
+{% if not case.has_documents %}<div class="alert error">The ID / passport picture or the signature picture is missing. Documents cannot be verified and no account can be opened until both are on file.</div>{% endif %}
 {% if confirmed %}<div class="alert error">Confirmed sanctions match. This case cannot be approved.</div>{% endif %}
 <div class="grid">
 <div class="card"><h2>Captured data</h2><dl class="kv">
@@ -11,6 +12,11 @@
 <dt>ID expiry</dt><dd>{{ case.id_expiry|default:"—" }}</dd><dt>Address</dt><dd>{{ case.address }}</dd><dt>Occupation</dt><dd>{{ case.occupation }}</dd>
 <dt>Source of funds</dt><dd>{{ case.source_of_funds }}</dd><dt>Source of wealth</dt><dd>{{ case.source_of_wealth|default:"—" }}</dd>
 <dt>Expected activity</dt><dd>{{ case.expected_activity }}</dd><dt>Captured by</dt><dd>{{ case.captured_by.email }}</dd></dl></div>
+{% if can_see_documents %}<div class="card"><h2>KYC documents</h2>
+<div class="row" style="align-items:flex-start;gap:18px">
+<div><small>{{ case.get_id_type_display }}</small><br>{% if case.id_document_image %}<a href="{% url 'customers:kyc_document' reference=case.reference kind='id' %}" target="_blank" rel="noopener"><img src="{% url 'customers:kyc_document' reference=case.reference kind='id' %}" alt="ID document" style="max-width:320px;max-height:220px;border:1px solid #d5dde6;border-radius:6px"></a>{% else %}<span class="pill failed">Missing</span>{% endif %}</div>
+<div><small>Specimen signature</small><br>{% if case.signature_image %}<a href="{% url 'customers:kyc_document' reference=case.reference kind='signature' %}" target="_blank" rel="noopener"><img src="{% url 'customers:kyc_document' reference=case.reference kind='signature' %}" alt="Signature" style="max-width:320px;max-height:140px;border:1px solid #d5dde6;border-radius:6px;background:#fff"></a>{% else %}<span class="pill failed">Missing</span>{% endif %}</div>
+</div></div>{% endif %}
 <div class="card"><h2>Review &amp; decision</h2><dl class="kv">
 <dt>Documents verified</dt><dd>{{ case.documents_verified|yesno:"Yes,No" }}</dd><dt>Screening</dt><dd>{{ case.get_screening_result_display }} {{ case.screening_notes }}</dd>
 <dt>PEP</dt><dd>{{ case.is_pep|yesno:"Yes,No" }}</dd><dt>Risk</dt><dd>{{ case.get_risk_rating_display|default:"—" }}</dd><dt>EDD</dt><dd>{{ case.edd_completed|yesno:"Done,No" }}</dd>
@@ -19,5 +25,6 @@
 <dt>Next review</dt><dd>{{ case.next_review_date|default:"—" }}</dd></dl></div></div>
 {% if can_review %}<div class="card"><h2>Analyst review</h2><form method="post" action="{% url 'customers:kyc_review' reference=case.reference %}" data-once>{% csrf_token %}{% include "portal/_form_fields.html" with form=review_form %}<button class="btn" type="submit">Submit review</button></form></div>{% endif %}
 {% if can_decide %}<div class="card"><h2>Compliance decision</h2><form method="post" action="{% url 'customers:kyc_decide' reference=case.reference %}" data-once>{% csrf_token %}{% include "portal/_form_fields.html" with form=decision_form %}<button class="btn" type="submit">Record decision</button></form></div>{% endif %}
-{% if can_resubmit %}<form method="post" action="{% url 'customers:kyc_resubmit' reference=case.reference %}">{% csrf_token %}<button class="btn" type="submit">Resubmit for review</button></form>{% endif %}
+{% if can_resubmit %}<div class="card"><h2>Resubmit for review</h2><p class="muted">Upload new pictures if the analyst asked for them; leave empty to keep the current ones.</p>
+<form method="post" enctype="multipart/form-data" action="{% url 'customers:kyc_resubmit' reference=case.reference %}" data-once>{% csrf_token %}{% include "portal/_form_fields.html" with form=documents_form %}<button class="btn" type="submit">Resubmit for review</button></form></div>{% endif %}
 {% endblock %}
