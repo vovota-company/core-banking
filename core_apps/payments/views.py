@@ -25,7 +25,8 @@ from core_apps.portal.rbac import has_perm, require_perm
 
 from . import iso20022 as iso
 from . import services
-from .forms import CreditForm, DeclineForm, OutgoingPaymentForm, TransmittedForm, XmlUploadForm
+from .forms import (CreditForm, DeclineForm, OutgoingPaymentForm, RecallForm, RefuseRecallForm, ReturnForm,
+                    TransmittedForm, XmlUploadForm)
 from .models import Payment, SwiftMessage
 
 S = Payment.Status
@@ -74,8 +75,16 @@ def payment_detail(request, reference):
     if payment.direction == Payment.Direction.INCOMING and payment.status in (S.RECEIVED, S.FAILED, S.REJECTED) \
             and has_perm(user, "payments.receive"):
         ctx["decline_form"] = DeclineForm()
-    if payment.status == S.REJECTED_REMOTE and has_perm(user, "payments.receive"):
+    if payment.status in (S.REJECTED_REMOTE, S.RETURNED_REMOTE) and has_perm(user, "payments.receive"):
         ctx["can_refund"] = True
+    if payment.direction == Payment.Direction.INCOMING and payment.status in services.RETURNABLE \
+            and has_perm(user, "payments.receive"):
+        ctx["return_form"] = ReturnForm(initial={"reason_code": "FOCR"} if payment.cancellation_status == "received" else None)
+        if payment.cancellation_status == Payment.Cancellation.RECEIVED:
+            ctx["refuse_form"] = RefuseRecallForm()
+    if payment.direction == Payment.Direction.OUTGOING and payment.status in (S.TRANSMITTED, S.COMPLETED) \
+            and payment.cancellation_status not in ("requested", "pending") and has_perm(user, "payments.initiate"):
+        ctx["recall_form"] = RecallForm()
     if payment.status == S.RELEASED and has_perm(user, "payments.initiate"):
         ctx["transmit_form"] = TransmittedForm()
     ctx["swift_messages"] = payment.messages.all()
@@ -348,3 +357,48 @@ def message_transmitted(request, reference):
     else:
         messages.success(request, "Recorded as sent through SWIFT.")
     return redirect("payments:message", reference=reference)
+
+
+def _reason_action(request, reference, form_class, action, success):
+    payment = get_object_or_404(Payment, reference=reference)
+    form = form_class(request.POST)
+    if not form.is_valid():
+        messages.error(request, "Choose a reason code; details may use only the SWIFT character set.")
+        return redirect("payments:detail", reference=reference)
+    try:
+        action(payment, form.cleaned_data)
+    except BankingError as exc:
+        messages.error(request, str(exc.detail))
+    else:
+        messages.success(request, success)
+    return redirect("payments:detail", reference=reference)
+
+
+@require_POST
+@require_perm("payments.receive")
+def return_payment(request, reference):
+    return _reason_action(
+        request, reference, ReturnForm,
+        lambda p, d: services.request_return(p, maker=request.user, reason_code=d["reason_code"],
+                                             reason_text=d["reason_text"], request=request),
+        "Return sent for approval. Once approved, a pacs.004 goes to the sending bank.")
+
+
+@require_POST
+@require_perm("payments.receive")
+def refuse_recall(request, reference):
+    return _reason_action(
+        request, reference, RefuseRecallForm,
+        lambda p, d: services.refuse_cancellation(p, user=request.user, reason_code=d["reason_code"],
+                                                  reason_text=d["reason_text"], request=request),
+        "Recall refused. A camt.029 answer is in the SWIFT outbox.")
+
+
+@require_POST
+@require_perm("payments.initiate")
+def recall(request, reference):
+    return _reason_action(
+        request, reference, RecallForm,
+        lambda p, d: services.request_cancellation(p, user=request.user, reason_code=d["reason_code"],
+                                                   reason_text=d["reason_text"], request=request),
+        "Recall requested. A camt.056 is in the SWIFT outbox for the receiving bank.")

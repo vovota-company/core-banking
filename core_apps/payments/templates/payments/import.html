@@ -2,7 +2,7 @@
 {% block title %}Import a SWIFT file{% endblock %}
 {% block content %}
 <h1>Import a SWIFT file</h1>
-<p class="sub">Upload an ISO 20022 file received through SWIFT. A <b>pacs.008</b> creates incoming payments to credit (nothing moves until you request the credit and a Head of Operations approves it). A <b>pacs.002</b> updates the status of our outgoing payments. A file can be imported only once.</p>
+<p class="sub">Upload an ISO 20022 file received through SWIFT. A <b>pacs.008</b> creates incoming payments to credit (nothing moves until you request the credit and a Head of Operations approves it). A <b>pacs.002</b> updates the status of our outgoing payments, a <b>pacs.004</b> returns one of them (then refund the customer), a <b>camt.056</b> is a recall of a payment we received, and a <b>camt.029</b> answers our own recall. A file can be imported only once.</p>
 <div class="card" style="max-width:640px"><form method="post" enctype="multipart/form-data" data-once>{% csrf_token %}{% include "portal/_form_fields.html" %}
 <button class="btn" type="submit">{% icon "arrow-down" 16 %} Import</button></form></div>
 {% endblock %}

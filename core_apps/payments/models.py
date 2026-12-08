@@ -31,11 +31,14 @@ class Payment(TimeStampedModel):
         REJECTED_REMOTE = "rejected_remote", "Rejected by the receiving bank"
         REFUND_PENDING = "refund_pending", "Refund to customer waiting for approval"
         REFUNDED = "refunded", "Refunded to the customer"
+        RETURNED_REMOTE = "returned_remote", "Returned by the receiving bank (pacs.004)"
         # incoming
         RECEIVED = "received", "Received: not yet credited"
         PENDING_CREDIT = "pending_credit", "Waiting for credit approval"
         CREDITED = "credited", "Credited to customer"
         DECLINED = "declined", "Declined: rejection (pacs.002) sent"
+        RETURN_PENDING = "return_pending", "Return waiting for approval"
+        RETURNED = "returned", "Returned to the sending bank (pacs.004)"
         # either
         REJECTED = "rejected", "Rejected by approver"
         FAILED = "failed", "Approved but could not be posted"
@@ -65,6 +68,21 @@ class Payment(TimeStampedModel):
     instructing_agent_bic = models.CharField(max_length=11, blank=True, help_text="Bank that sent the message")
     last_status_code = models.CharField(max_length=4, blank=True, help_text="Latest pacs.002 status, e.g. ACSP")
     last_status_reason = models.CharField(max_length=140, blank=True)
+
+    class Cancellation(models.TextChoices):
+        NONE = "", "—"
+        REQUESTED = "requested", "We asked the other bank to cancel (camt.056 sent)"
+        RECEIVED = "received", "The sending bank asks us to cancel (camt.056 received)"
+        PENDING = "pending", "Cancellation pending at the other bank"
+        ACCEPTED = "accepted", "Cancellation accepted"
+        REFUSED = "refused", "Cancellation refused"
+
+    cancellation_status = models.CharField(max_length=10, choices=Cancellation.choices, blank=True)
+    cancellation_reason = models.CharField(max_length=140, blank=True)
+    cancellation_case_id = models.CharField(max_length=35, blank=True)
+    return_amount = models.DecimalField(max_digits=18, decimal_places=2, null=True, blank=True,
+                                        help_text="Amount sent back by the other bank (may be net of charges)")
+    return_reason = models.CharField(max_length=140, blank=True)
     remittance_info = models.CharField(max_length=140, blank=True)
 
     # Our customer's side: debited account (outgoing) or credited account (incoming)

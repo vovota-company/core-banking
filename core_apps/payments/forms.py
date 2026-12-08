@@ -139,3 +139,43 @@ class DeclineForm(forms.Form):
 
     def clean_reason_text(self):
         return _swift_text(self.cleaned_data["reason_text"], "Details")
+
+
+class _ReasonForm(forms.Form):
+    """Reason code + free text, both checked against what SWIFT accepts."""
+
+    CODES: dict = {}
+    reason_code = forms.ChoiceField(label="Reason (ISO code)")
+    reason_text = forms.CharField(max_length=105, required=False, label="Details for the other bank")
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.fields["reason_code"].choices = [(c, f"{c} – {label}") for c, label in self.codes().items()]
+
+    def codes(self):
+        return self.CODES
+
+    def clean_reason_text(self):
+        return _swift_text(self.cleaned_data["reason_text"], "Details")
+
+
+class ReturnForm(_ReasonForm):
+    def codes(self):
+        from .iso20022 import pacs002
+
+        return {c: pacs002.REASONS[c] for c in ["AC01", "AC03", "AC04", "AC06", "BE01", "AM09", "CURR", "DUPL",
+                                                 "FOCR", "FRAD", "CUST", "LEGL", "RR04", "UPAY", "NARR"]}
+
+
+class RecallForm(_ReasonForm):
+    def codes(self):
+        from .iso20022 import cancellation
+
+        return cancellation.CANCELLATION_REASONS
+
+
+class RefuseRecallForm(_ReasonForm):
+    def codes(self):
+        from .iso20022 import cancellation
+
+        return cancellation.REFUSAL_REASONS

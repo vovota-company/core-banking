@@ -456,3 +456,160 @@ class StatusReportTests(PaymentsBase):
         self.assertContains(res, "pacs.008.001.08")
         self.assertEqual(self.client.get(reverse("payments:message_xml", kwargs={"reference": message.reference}))
                          .content.decode(), message.xml)
+
+
+from .iso20022 import cancellation, pacs004  # noqa: E402
+
+
+def return_xml(payment, amount, reason="AC04", msg_id="NWBK-RTR-1", sender="NWBKGB2L"):
+    ret = pacs004.PaymentReturn(message_id=msg_id, created_at="2026-12-10T08:00:00+00:00", items=[pacs004.ReturnTx(
+        return_id="R1", original_message_id=payment.message_id, original_end_to_end_id=payment.end_to_end_id,
+        original_uetr=payment.uetr, original_amount=payment.amount, returned_amount=Decimal(amount),
+        currency=payment.currency, settlement_date=date(2026, 12, 10), instructing_agent_bic=sender,
+        instructed_agent_bic="MAROBIBI", original_debtor=iso.Party(name=payment.debtor_name),
+        original_creditor=iso.Party(name=payment.creditor_name), reason_code=reason)])
+    return common.envelope(pacs004.build_document(ret), common.app_header(
+        from_bic=sender, to_bic="MAROBIBI", biz_msg_id=msg_id, msg_def_id=pacs004.MSG_DEF,
+        created_at="2026-12-10T08:00:00+00:00"))
+
+
+def resolution_xml(payment, status, reason="", msg_id="NWBK-029-1", sender="NWBKGB2L"):
+    res = cancellation.Resolution(assignment_id=msg_id, assigner_bic=sender, assignee_bic="MAROBIBI",
+                                  created_at="2026-12-10T08:00:00+00:00", status=status,
+                                  items=[cancellation.ResolutionTx(original_message_id=payment.message_id,
+                                                                   original_end_to_end_id=payment.end_to_end_id,
+                                                                   original_uetr=payment.uetr, status=status,
+                                                                   reason_code=reason)])
+    return common.envelope(cancellation.build_029(res), None)
+
+
+def recall_xml(payment_uetr, msg_id="DEUT-056-1", reason="DUPL"):
+    req = cancellation.CancellationRequest(
+        assignment_id=msg_id, assigner_bic="DEUTDEFF", assignee_bic="MAROBIBI", created_at="2026-12-10T08:00:00+00:00",
+        items=[cancellation.CancelTx(cancellation_id="C1", case_id="CASE-1", original_message_id="DEUTDEFF20261208A1",
+                                     original_end_to_end_id="INV-2026-77", original_uetr=payment_uetr,
+                                     original_amount=Decimal("250.00"), currency="USD", reason_code=reason)])
+    return common.envelope(cancellation.build_056(req), None)
+
+
+class ReturnsAndRecallsTests(PaymentsBase):
+    def released(self, transmit=True):
+        payment = self.prepare()
+        self.approve(payment)
+        if transmit:
+            from . import services
+            services.mark_transmitted(payment.messages.get(), user=self.officer, swift_ack_ref="ACK")
+            payment.refresh_from_db()
+        return payment
+
+    def incoming(self, credit=True):
+        self.upload(incoming_xml(account=self.acct.account_number))
+        payment = Payment.objects.get(direction="in")
+        if credit:
+            self.client.post(reverse("payments:credit", kwargs={"reference": payment.reference}),
+                             {"account_number": self.acct.account_number, "confirm_name": "on"})
+            payment.refresh_from_db()
+            self.approve(payment)
+        return payment
+
+    def test_return_of_credited_incoming_debits_customer_and_sends_pacs004(self):
+        payment = self.incoming()
+        self.acct.refresh_from_db()
+        self.assertEqual(self.acct.balance, Decimal("1250.00"))
+        self.login(self.officer)
+        self.client.post(reverse("payments:return", kwargs={"reference": payment.reference}),
+                         {"reason_code": "BE01", "reason_text": "Name does not match"})
+        payment.refresh_from_db()
+        self.assertEqual(payment.status, Payment.Status.RETURN_PENDING)
+        self.approve(payment)
+        self.assertEqual(payment.status, Payment.Status.RETURNED)
+        self.acct.refresh_from_db()
+        self.assertEqual(self.acct.balance, Decimal("1000.00"))
+        out = payment.messages.get(msg_type="pacs.004")
+        item = pacs004.parse(out.xml).items[0]
+        self.assertEqual((item.returned_amount, item.reason_code, item.original_uetr, out.counterparty_bic),
+                         (Decimal("250.00"), "BE01", payment.uetr, "DEUTDEFF"))
+
+    def test_return_before_credit_moves_no_customer_money(self):
+        payment = self.incoming(credit=False)
+        self.client.post(reverse("payments:return", kwargs={"reference": payment.reference}),
+                         {"reason_code": "AC01"})
+        payment.refresh_from_db()
+        self.approve(payment)
+        self.assertEqual(payment.status, Payment.Status.RETURNED)
+        self.assertEqual(Transaction.objects.count(), 0)
+        self.assertEqual(payment.received_in.status, SwiftMessage.Status.PROCESSED)
+
+    def test_incoming_return_of_our_payment_then_refund_net_amount(self):
+        payment = self.released()
+        self.upload(return_xml(payment, "390.00"))
+        payment.refresh_from_db()
+        self.assertEqual((payment.status, payment.return_amount), (Payment.Status.RETURNED_REMOTE, Decimal("390.00")))
+        self.client.post(reverse("payments:refund", kwargs={"reference": payment.reference}))
+        payment.refresh_from_db()
+        self.approve(payment)
+        self.assertEqual(payment.status, Payment.Status.REFUNDED)
+        self.acct.refresh_from_db()
+        self.assertEqual(self.acct.balance, Decimal("990.00"))  # 1000 - 400 + 390 (charges kept by the other bank)
+
+    def test_return_larger_than_payment_is_not_applied(self):
+        payment = self.released()
+        self.upload(return_xml(payment, "500.00"))
+        payment.refresh_from_db()
+        self.assertEqual(payment.status, Payment.Status.TRANSMITTED)
+
+    def test_recall_refused_by_other_bank(self):
+        payment = self.released()
+        self.login(self.officer)
+        self.client.post(reverse("payments:recall", kwargs={"reference": payment.reference}),
+                         {"reason_code": "DUPL", "reason_text": "Sent twice"})
+        payment.refresh_from_db()
+        self.assertEqual(payment.cancellation_status, Payment.Cancellation.REQUESTED)
+        req = cancellation.parse_056(payment.messages.get(msg_type="camt.056").xml)
+        self.assertEqual((req.items[0].original_uetr, req.items[0].reason_code, req.assignee_bic),
+                         (payment.uetr, "DUPL", "NWBKGB2L"))
+        self.upload(resolution_xml(payment, "RJCR", "CUST"))
+        payment.refresh_from_db()
+        self.assertEqual(payment.cancellation_status, Payment.Cancellation.REFUSED)
+        self.assertIn("refused", payment.note)
+
+    def test_recall_accepted_then_return_arrives(self):
+        payment = self.released()
+        self.login(self.officer)
+        self.client.post(reverse("payments:recall", kwargs={"reference": payment.reference}), {"reason_code": "FRAD"})
+        self.upload(resolution_xml(payment, "CNCL"))
+        self.upload(return_xml(payment, "400.00", reason="FOCR"))
+        payment.refresh_from_db()
+        self.assertEqual((payment.status, payment.cancellation_status),
+                         (Payment.Status.RETURNED_REMOTE, Payment.Cancellation.ACCEPTED))
+
+    def test_incoming_recall_refused_with_camt029(self):
+        payment = self.incoming()
+        self.upload(recall_xml(payment.uetr))
+        payment.refresh_from_db()
+        self.assertEqual(payment.cancellation_status, Payment.Cancellation.RECEIVED)
+        self.client.post(reverse("payments:refuse_recall", kwargs={"reference": payment.reference}),
+                         {"reason_code": "CUST", "reason_text": "Beneficiary does not agree"})
+        payment.refresh_from_db()
+        self.assertEqual(payment.cancellation_status, Payment.Cancellation.REFUSED)
+        res = cancellation.parse_029(payment.messages.get(msg_type="camt.029").xml)
+        self.assertEqual((res.status, res.items[0].reason_code, res.items[0].original_uetr), ("RJCR", "CUST", payment.uetr))
+        self.assertEqual(payment.messages.get(msg_type="camt.056").status, SwiftMessage.Status.PROCESSED)
+
+    def test_incoming_recall_accepted_by_returning(self):
+        payment = self.incoming()
+        self.upload(recall_xml(payment.uetr))
+        self.client.post(reverse("payments:return", kwargs={"reference": payment.reference}), {"reason_code": "FOCR"})
+        payment.refresh_from_db()
+        self.approve(payment)
+        self.assertEqual((payment.status, payment.cancellation_status),
+                         (Payment.Status.RETURNED, Payment.Cancellation.ACCEPTED))
+
+    def test_translate_all_new_types(self):
+        payment = self.released()
+        self.login(self.head_ops)
+        for data, text in [(return_xml(payment, "390.00"), "Amount returned"),
+                           (resolution_xml(payment, "RJCR", "NOAS"), "No answer from the beneficiary"),
+                           (recall_xml(payment.uetr, reason="FRAD"), "Fraudulent origin")]:
+            res = self.client.post(reverse("payments:translate"), {"file": SimpleUploadedFile("m.xml", data), "as": "html"})
+            self.assertContains(res, text)

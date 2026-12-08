@@ -28,7 +28,7 @@ from core_apps.portal.audit import audit
 from core_apps.transactions import services as money
 
 from . import iso20022 as iso
-from .iso20022 import common, pacs002, pacs008
+from .iso20022 import cancellation, common, pacs002, pacs004, pacs008
 from .models import Payment, SwiftMessage
 
 S = Payment.Status
@@ -203,15 +203,17 @@ def execute_release(req, checker, request):
 def request_refund(payment: Payment, *, maker, request=None) -> Payment:
     """After the receiving bank rejected our payment, give the money back to the customer (maker step)."""
     payment = Payment.objects.select_for_update().select_related("account__customer").get(pk=payment.pk)
-    if payment.direction != Payment.Direction.OUTGOING or payment.status != S.REJECTED_REMOTE:
-        raise PaymentError("Only a payment rejected by the receiving bank can be refunded.")
+    if payment.direction != Payment.Direction.OUTGOING or payment.status not in (S.REJECTED_REMOTE, S.RETURNED_REMOTE):
+        raise PaymentError("Only a payment rejected or returned by the receiving bank can be refunded.")
+    refund_amount = payment.return_amount or payment.amount
     req = approvals.create_request(
-        kind="swift_refund", maker=maker, request=request, amount=payment.amount, currency=payment.currency,
-        summary=f"Refund rejected SWIFT payment {payment.reference} {payment.amount} {payment.currency} to "
-                f"{payment.account.account_number}",
+        kind="swift_refund", maker=maker, request=request, amount=refund_amount, currency=payment.currency,
+        summary=f"Refund SWIFT payment {payment.reference} {refund_amount} {payment.currency} to "
+                f"{payment.account.account_number} ({payment.get_status_display().lower()})",
         payload={"payment": payment.reference, "to_account": payment.account.account_number,
                  "account_holder": payment.account.customer.full_name,
-                 "rejection": f"{payment.last_status_code} {payment.last_status_reason}".strip()})
+                 "reason": (payment.return_reason or f"{payment.last_status_code} {payment.last_status_reason}").strip(),
+                 "original_amount": str(payment.amount)})
     payment.status, payment.approval_reference = S.REFUND_PENDING, req.reference
     payment.save()
     audit(request, "payment_refund_requested", actor=maker, object_type="payment", object_id=str(payment.pk),
@@ -223,11 +225,12 @@ def execute_refund(req, checker, request):
     payment = Payment.objects.select_for_update().get(reference=req.payload["payment"])
     if payment.status != S.REFUND_PENDING:
         raise PaymentError(f"Payment {payment.reference} is {payment.get_status_display().lower()}.")
+    how = "returned" if payment.return_amount else "rejected"
     txn = money.swift_credit(
-        account_id=payment.account_id, amount=payment.amount, currency=payment.currency, actor=req.maker,
-        approved_by=checker,
-        description=f"Refund: SWIFT payment to {payment.creditor_name} was rejected by the receiving bank "
-                    f"({payment.last_status_reason or payment.last_status_code})")
+        account_id=payment.account_id, amount=payment.return_amount or payment.amount, currency=payment.currency,
+        actor=req.maker, approved_by=checker,
+        description=f"Refund: SWIFT payment to {payment.creditor_name} was {how} by the receiving bank "
+                    f"({payment.return_reason or payment.last_status_reason or payment.last_status_code})")
     payment.status = S.REFUNDED
     payment.note = f"Refunded as {txn.reference}"
     payment.save()
@@ -270,6 +273,12 @@ def import_message(*, maker, data: bytes, filename: str = "", request=None) -> I
         return _import_pacs008(d, maker=maker, data=data, filename=filename, request=request)
     if d.name == "pacs.002":
         return _import_pacs002(d, maker=maker, data=data, filename=filename, request=request)
+    if d.name == "pacs.004":
+        return _import_pacs004(d, maker=maker, data=data, filename=filename, request=request)
+    if d.name == "camt.056":
+        return _import_camt056(d, maker=maker, data=data, filename=filename, request=request)
+    if d.name == "camt.029":
+        return _import_camt029(d, maker=maker, data=data, filename=filename, request=request)
     raise iso.IsoError(f"{d.name} ({iso.DESCRIPTIONS.get(d.name, '')}) can be translated but not imported yet.")
 
 
@@ -334,19 +343,24 @@ def _import_pacs008(d, *, maker, data, filename, request) -> ImportResult:
     return result
 
 
-def _find_outgoing(item: pacs002.TxStatus):
-    qs = Payment.objects.select_for_update().filter(direction=Payment.Direction.OUTGOING)
+def _find_payment(direction, item):
+    """Our payment an answer refers to: by UETR, then our instruction id, then message id + end-to-end id."""
+    qs = Payment.objects.select_for_update().filter(direction=direction)
     if item.original_uetr:
         found = qs.filter(uetr=item.original_uetr).first()
         if found:
             return found
-    if item.original_instruction_id:
+    if direction == Payment.Direction.OUTGOING and item.original_instruction_id:
         found = qs.filter(reference=item.original_instruction_id).first()
         if found:
             return found
     if item.original_message_id and item.original_end_to_end_id:
         return qs.filter(message_id=item.original_message_id, end_to_end_id=item.original_end_to_end_id).first()
     return None
+
+
+def _find_outgoing(item):
+    return _find_payment(Payment.Direction.OUTGOING, item)
 
 
 def _import_pacs002(d, *, maker, data, filename, request) -> ImportResult:
@@ -495,9 +509,241 @@ def on_not_executed(req) -> None:
            else f"Could not be posted: {req.failure_reason}")[:255]
     if payment.status in (S.PENDING_RELEASE, S.PENDING_CREDIT):
         payment.status = S.REJECTED if rejected else S.FAILED
-    elif payment.status == S.REFUND_PENDING:
-        payment.status = S.REJECTED_REMOTE  # the refund can be requested again
+    elif payment.status == S.REFUND_PENDING:  # the refund can be requested again
+        payment.status = S.RETURNED_REMOTE if payment.return_amount else S.REJECTED_REMOTE
+    elif payment.status == S.RETURN_PENDING:  # the return can be requested again
+        payment.status = S.CREDITED if payment.transaction_id else S.RECEIVED
     else:
         return
     payment.note = why
     payment.save(update_fields=["status", "note", "updated_at"])
+
+
+# ------------------------------------------------------------------ returns (pacs.004)
+RETURNABLE = (S.RECEIVED, S.FAILED, S.REJECTED, S.CREDITED)
+
+
+@transaction.atomic
+def request_return(payment: Payment, *, maker, reason_code: str, reason_text: str = "", request=None) -> Payment:
+    """Send an incoming payment back to the bank that sent it (maker step, a Head of Operations approves).
+
+    If the customer was already credited, the return debits the customer again."""
+    payment = Payment.objects.select_for_update().select_related("account").get(pk=payment.pk)
+    if payment.direction != Payment.Direction.INCOMING or payment.status not in RETURNABLE:
+        raise PaymentError("Only an incoming payment that was not returned or declined can be returned.")
+    if reason_code not in pacs002.REASONS:
+        raise PaymentError("Choose a return reason code.")
+    credited = payment.status == S.CREDITED
+    if credited and payment.account.balance < payment.amount:
+        raise PaymentError(f"The customer's balance ({payment.account.balance} {payment.account.currency}) is "
+                           "lower than the amount: the return cannot be taken from the account.")
+    req = approvals.create_request(
+        kind="swift_return", maker=maker, request=request, amount=payment.amount, currency=payment.currency,
+        summary=f"Return incoming SWIFT {payment.reference} {payment.amount} {payment.currency} to "
+                f"{payment.sender_bic} ({reason_code})" + (f", debiting {payment.account.account_number}" if credited else ""),
+        payload={"payment": payment.reference, "return_to_bank": payment.sender_bic, "payer": payment.debtor_name,
+                 "reason": f"{reason_code} {pacs002.REASONS[reason_code]}", "details": reason_text,
+                 "reason_code": reason_code, "debit_customer_account": payment.account.account_number if credited else "",
+                 "uetr": payment.uetr})
+    payment.status, payment.approval_reference = S.RETURN_PENDING, req.reference
+    payment.return_reason = f"{reason_code} {reason_text}".strip()[:140]
+    payment.save()
+    audit(request, "payment_return_requested", actor=maker, object_type="payment", object_id=str(payment.pk),
+          reference=payment.reference, detail=f"{reason_code}; {req.reference}")
+    return payment
+
+
+def execute_return(req, checker, request):
+    payment = Payment.objects.select_for_update().get(reference=req.payload["payment"])
+    if payment.status != S.RETURN_PENDING:
+        raise PaymentError(f"Payment {payment.reference} is {payment.get_status_display().lower()}.")
+    result = "no customer posting"
+    if payment.transaction_id:  # the customer had been credited: take it back (Dr deposits / Cr nostro)
+        txn = money.swift_debit(
+            account_id=payment.account_id, amount=payment.amount, currency=payment.currency, actor=req.maker,
+            approved_by=checker,
+            description=f"Return of SWIFT payment from {payment.debtor_name} ({req.payload['reason']})")
+        result = txn.reference
+    msg_id = new_message_id()
+    ret = pacs004.PaymentReturn(message_id=msg_id, created_at=_now_iso(), items=[pacs004.ReturnTx(
+        return_id=payment.reference, original_message_id=payment.message_id,
+        original_instruction_id=payment.instruction_id, original_end_to_end_id=payment.end_to_end_id,
+        original_uetr=payment.uetr, original_amount=payment.amount, returned_amount=payment.amount,
+        currency=payment.currency, settlement_date=timezone.localdate(), charge_bearer="CRED",
+        instructing_agent_bic=settings.BANK_BIC, instructed_agent_bic=payment.sender_bic,
+        original_debtor=iso.Party(name=payment.debtor_name, agent_bic=payment.debtor_agent_bic),
+        original_creditor=iso.Party(name=payment.creditor_name, agent_bic=settings.BANK_BIC),
+        reason_code=req.payload["reason_code"], reason_text=req.payload.get("details", ""))])
+    queue_message(doc=pacs004.build_document(ret), msg_type="pacs.004", msg_def=pacs004.MSG_DEF, message_id=msg_id,
+                  to_bic=payment.sender_bic, user=checker, payment=payment, request=request,
+                  summary=f"Return {payment.amount} {payment.currency} ({req.payload['reason_code']})")
+    payment.status = S.RETURNED
+    payment.return_amount = payment.amount
+    if payment.cancellation_status == Payment.Cancellation.RECEIVED:
+        payment.cancellation_status = Payment.Cancellation.ACCEPTED
+    payment.save()
+    _close_inbound_messages(payment)
+    payment.messages.filter(direction=M.Direction.INCOMING, status=M.Status.NEEDS_ACTION).update(
+        status=M.Status.PROCESSED)
+    audit(request, "payment_returned", actor=checker, object_type="payment", object_id=str(payment.pk),
+          reference=payment.reference, detail=f"pacs.004 {msg_id}; {result}")
+    return result if result != "no customer posting" else msg_id
+
+
+def _import_pacs004(d, *, maker, data, filename, request) -> ImportResult:
+    ret = pacs004.parse(data, detected=d)
+    sender = (ret.header.get("from_bic") or ret.items[0].instructing_agent_bic).upper()
+    result = ImportResult()
+    result.message = _store_incoming(d=d, message_id=ret.message_id, counterparty=sender, data=data,
+                                     filename=filename, maker=maker, request=request,
+                                     summary=", ".join(f"return {i.returned_amount} {i.currency} {i.reason_code}"
+                                                       for i in ret.items))
+    result.message.status = M.Status.NEEDS_ACTION
+    for item in ret.items:
+        payment = _find_outgoing(item)
+        if payment is None:
+            result.lines.append(f"Return of {item.returned_amount} {item.currency} (UETR {item.original_uetr or '?'}): "
+                                "no outgoing payment of ours matches. Investigate with the sending bank.")
+            continue
+        if payment.status not in (S.RELEASED, S.TRANSMITTED, S.COMPLETED, S.REJECTED_REMOTE):
+            result.lines.append(f"{payment.reference} is {payment.get_status_display().lower()}: return not applied.")
+            continue
+        if item.currency != payment.currency or item.returned_amount > payment.amount:
+            result.lines.append(f"{payment.reference}: returned {item.returned_amount} {item.currency} does not fit "
+                                f"the payment ({payment.amount} {payment.currency}). Investigate.")
+            continue
+        payment.status, payment.return_amount = S.RETURNED_REMOTE, item.returned_amount
+        payment.return_reason = f"{item.reason_code} {pacs002.REASONS.get(item.reason_code, '')} {item.reason_text}".strip()[:140]
+        payment.note = f"Returned by {sender}: refund {item.returned_amount} {item.currency} to the customer."
+        if payment.cancellation_status in (Payment.Cancellation.REQUESTED, Payment.Cancellation.PENDING):
+            payment.cancellation_status = Payment.Cancellation.ACCEPTED
+        payment.save()
+        if len(ret.items) == 1:
+            result.message.payment = payment
+        result.payments.append(payment)
+        result.lines.append(f"{payment.reference}: returned {item.returned_amount} {item.currency}. "
+                            "Open the payment and request the refund to the customer.")
+        audit(request, "payment_return_received", actor=maker, object_type="payment", object_id=str(payment.pk),
+              reference=payment.reference, detail=f"pacs.004 {ret.message_id} {item.returned_amount} {item.reason_code}")
+    result.message.save()
+    return result
+
+
+# ------------------------------------------------------------------ cancellations (camt.056 / camt.029)
+@transaction.atomic
+def request_cancellation(payment: Payment, *, user, reason_code: str, reason_text: str = "", request=None) -> Payment:
+    """Ask the receiving bank to stop or send back one of our outgoing payments (camt.056). No money moves:
+    if they agree, a pacs.004 return comes back and the customer is refunded from it."""
+    payment = Payment.objects.select_for_update().get(pk=payment.pk)
+    if payment.direction != Payment.Direction.OUTGOING or payment.status not in (S.TRANSMITTED, S.COMPLETED):
+        raise PaymentError("Only an outgoing payment already sent through SWIFT can be recalled.")
+    if payment.cancellation_status in (Payment.Cancellation.REQUESTED, Payment.Cancellation.PENDING):
+        raise PaymentError("A cancellation request is already open for this payment.")
+    if reason_code not in cancellation.CANCELLATION_REASONS:
+        raise PaymentError("Choose a cancellation reason.")
+    case_id = new_message_id()
+    req = cancellation.CancellationRequest(
+        assignment_id=case_id, assigner_bic=settings.BANK_BIC, assignee_bic=payment.instructed_agent_bic,
+        created_at=_now_iso(), items=[cancellation.CancelTx(
+            cancellation_id=payment.reference, case_id=case_id, original_message_id=payment.message_id,
+            original_instruction_id=payment.instruction_id, original_end_to_end_id=payment.end_to_end_id,
+            original_uetr=payment.uetr, original_amount=payment.amount, currency=payment.currency,
+            original_settlement_date=payment.settlement_date, reason_code=reason_code, reason_text=reason_text)])
+    queue_message(doc=cancellation.build_056(req), msg_type="camt.056", msg_def=cancellation.MSG_DEF_056,
+                  message_id=case_id, to_bic=payment.instructed_agent_bic, user=user, payment=payment, request=request,
+                  summary=f"Recall {payment.reference} ({reason_code})")
+    payment.cancellation_status, payment.cancellation_case_id = Payment.Cancellation.REQUESTED, case_id
+    payment.cancellation_reason = f"{reason_code} {cancellation.CANCELLATION_REASONS[reason_code]} {reason_text}".strip()[:140]
+    payment.save()
+    audit(request, "payment_cancellation_requested", actor=user, object_type="payment", object_id=str(payment.pk),
+          reference=payment.reference, detail=payment.cancellation_reason)
+    return payment
+
+
+def _import_camt056(d, *, maker, data, filename, request) -> ImportResult:
+    req = cancellation.parse_056(data, detected=d)
+    sender = (req.header.get("from_bic") or req.assigner_bic).upper()
+    result = ImportResult()
+    result.message = _store_incoming(d=d, message_id=req.assignment_id, counterparty=sender, data=data,
+                                     filename=filename, maker=maker, request=request,
+                                     summary=", ".join(f"recall {i.reason_code}" for i in req.items))
+    result.message.status = M.Status.NEEDS_ACTION
+    for item in req.items:
+        payment = _find_payment(Payment.Direction.INCOMING, item)
+        if payment is None:
+            result.lines.append(f"Recall for UETR {item.original_uetr or '?'}: no incoming payment of ours matches. "
+                                "Answer with a camt.029 refusal (NOOR) from the message page if needed.")
+            continue
+        payment.cancellation_status = Payment.Cancellation.RECEIVED
+        payment.cancellation_case_id = (item.case_id or req.assignment_id)[:35]
+        payment.cancellation_reason = (f"{item.reason_code} {cancellation.CANCELLATION_REASONS.get(item.reason_code, '')} "
+                                       f"{item.reason_text}").strip()[:140]
+        payment.note = f"{sender} asks to cancel this payment: accept (return it) or refuse."
+        payment.save()
+        if len(req.items) == 1:
+            result.message.payment = payment
+        result.payments.append(payment)
+        result.lines.append(f"{payment.reference}: the sending bank asks to cancel ({item.reason_code}). "
+                            "Open the payment to accept (return) or refuse.")
+        audit(request, "payment_cancellation_received", actor=maker, object_type="payment",
+              object_id=str(payment.pk), reference=payment.reference, detail=payment.cancellation_reason)
+    result.message.save()
+    return result
+
+
+@transaction.atomic
+def refuse_cancellation(payment: Payment, *, user, reason_code: str, reason_text: str = "", request=None) -> Payment:
+    """Answer a camt.056 we received with a camt.029 RJCR (the money stays where it is)."""
+    payment = Payment.objects.select_for_update().get(pk=payment.pk)
+    if payment.direction != Payment.Direction.INCOMING or payment.cancellation_status != Payment.Cancellation.RECEIVED:
+        raise PaymentError("There is no open cancellation request on this payment.")
+    if reason_code not in cancellation.REFUSAL_REASONS:
+        raise PaymentError("Choose a refusal reason.")
+    res = cancellation.Resolution(
+        assignment_id=new_message_id(), assigner_bic=settings.BANK_BIC, assignee_bic=payment.sender_bic,
+        created_at=_now_iso(), status="RJCR", items=[cancellation.ResolutionTx(
+            original_message_id=payment.message_id, original_instruction_id=payment.instruction_id,
+            original_end_to_end_id=payment.end_to_end_id, original_uetr=payment.uetr, status="RJCR",
+            reason_code=reason_code, reason_text=reason_text)])
+    queue_message(doc=cancellation.build_029(res), msg_type="camt.029", msg_def=cancellation.MSG_DEF_029,
+                  message_id=res.assignment_id, to_bic=payment.sender_bic, user=user, payment=payment,
+                  request=request, summary=f"Refuse recall of {payment.reference} ({reason_code})")
+    payment.cancellation_status = Payment.Cancellation.REFUSED
+    payment.note = f"Recall refused: {reason_code} {cancellation.REFUSAL_REASONS[reason_code]} {reason_text}".strip()[:255]
+    payment.save()
+    payment.messages.filter(direction=M.Direction.INCOMING, msg_type="camt.056",
+                            status=M.Status.NEEDS_ACTION).update(status=M.Status.PROCESSED)
+    audit(request, "payment_cancellation_refused", actor=user, object_type="payment", object_id=str(payment.pk),
+          reference=payment.reference, detail=payment.note)
+    return payment
+
+
+def _import_camt029(d, *, maker, data, filename, request) -> ImportResult:
+    res = cancellation.parse_029(data, detected=d)
+    sender = (res.header.get("from_bic") or res.assigner_bic).upper()
+    result = ImportResult()
+    result.message = _store_incoming(d=d, message_id=res.assignment_id, counterparty=sender, data=data,
+                                     filename=filename, maker=maker, request=request,
+                                     summary=", ".join(f"{i.status} {i.reason_code}".strip() for i in res.items))
+    mapping = {"RJCR": Payment.Cancellation.REFUSED, "PDCR": Payment.Cancellation.PENDING,
+               "CNCL": Payment.Cancellation.ACCEPTED}
+    for item in res.items:
+        payment = _find_outgoing(item)
+        if payment is None:
+            result.message.status = M.Status.NEEDS_ACTION
+            result.lines.append(f"Answer {item.status} for UETR {item.original_uetr or '?'}: no payment of ours matches.")
+            continue
+        if item.status in mapping and payment.cancellation_status != Payment.Cancellation.ACCEPTED:
+            payment.cancellation_status = mapping[item.status]
+        reason = cancellation.REFUSAL_REASONS.get(item.reason_code, "")
+        payment.note = (f"Recall answer from {sender}: {cancellation.RESOLUTIONS.get(item.status, item.status)}"
+                        f"{' – ' + item.reason_code + ' ' + reason if item.reason_code else ''}")[:255]
+        payment.save()
+        if len(res.items) == 1:
+            result.message.payment = payment
+        result.payments.append(payment)
+        result.lines.append(f"{payment.reference}: {payment.note}")
+        audit(request, "payment_cancellation_answered", actor=maker, object_type="payment",
+              object_id=str(payment.pk), reference=payment.reference, detail=payment.note)
+    result.message.save()
+    return result

@@ -20,5 +20,8 @@ urlpatterns = [
     path("<str:reference>/credit/", views.request_credit, name="credit"),
     path("<str:reference>/decline/", views.decline, name="decline"),
     path("<str:reference>/refund/", views.refund, name="refund"),
+    path("<str:reference>/return/", views.return_payment, name="return"),
+    path("<str:reference>/recall/", views.recall, name="recall"),
+    path("<str:reference>/refuse-recall/", views.refuse_recall, name="refuse_recall"),
     path("<str:reference>/transmitted/", views.mark_transmitted, name="transmitted"),
 ]
