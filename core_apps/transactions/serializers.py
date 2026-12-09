@@ -44,13 +44,15 @@ class TransactionSerializer(serializers.ModelSerializer):
         return user is not None and obj.account.mobile_user_id == user.pk
 
     def get_direction(self, obj) -> str:
-        if obj.transaction_type == Transaction.Type.DEPOSIT:
+        if obj.transaction_type in (Transaction.Type.DEPOSIT, Transaction.Type.PAYMENT_IN):
             return "credit"
         return "debit" if self._is_source_side(obj) else "credit"
 
     def get_performed_by(self, obj) -> str:
         if obj.channel == Transaction.Channel.TELLER:
             return f"Teller at {obj.branch.name}" if obj.branch_id else "Teller at a branch"
+        if obj.channel == Transaction.Channel.SWIFT:
+            return "Bank payments department (SWIFT)"
         return "Mobile banking"
 
     def to_representation(self, instance):

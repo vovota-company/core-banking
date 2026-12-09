@@ -1,0 +1,12 @@
+{% extends "portal/base.html" %}{% load portal_tags %}
+{% block title %}SWIFT outbox{% endblock %}
+{% block content %}
+<h1>SWIFT outbox</h1>
+<p class="sub">Messages waiting to be loaded into the SWIFT interface (they are also written to the outbox folder). For a payment, the customer has already been debited. After loading a message, open it and record the SWIFT reference.</p>
+<div class="card"><div class="table-wrap"><table><tr><th>Message</th><th>Queued</th><th>Type</th><th>To bank</th><th>Summary</th><th>Payment</th><th></th></tr>
+{% for m in items %}<tr><td class="mono"><a href="{% url 'payments:message' reference=m.reference %}">{{ m.reference }}</a></td>
+<td>{{ m.created_at|date:"Y-m-d H:i" }}</td><td class="mono">{{ m.msg_type }}</td><td class="mono">{{ m.counterparty_bic }}</td><td>{{ m.summary }}</td>
+<td class="mono">{% if m.payment %}<a href="{% url 'payments:detail' reference=m.payment.reference %}">{{ m.payment.reference }}</a>{% endif %}</td>
+<td><a class="btn secondary sm" href="{% url 'payments:message_xml' reference=m.reference %}">{% icon "download" 14 %} XML</a></td></tr>
+{% empty %}<tr><td colspan="7" class="empty">The outbox is empty.</td></tr>{% endfor %}</table></div></div>
+{% endblock %}

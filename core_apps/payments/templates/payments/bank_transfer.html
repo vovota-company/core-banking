@@ -1,0 +1,8 @@
+{% extends "portal/base.html" %}{% load portal_tags %}
+{% block title %}New bank-to-bank transfer{% endblock %}
+{% block content %}
+<h1>New bank-to-bank transfer (pacs.009)</h1>
+<p class="sub">Pay another bank out of one of our nostro accounts: funding, interbank settlement or a treasury deal. A Head of Operations releases it; on release the ledger is posted (debit the GL account you choose, credit the nostro) and the pacs.009 goes to the SWIFT outbox.</p>
+<div class="card" style="max-width:760px"><form method="post" data-once>{% csrf_token %}{% include "portal/_form_fields.html" %}
+<button class="btn" type="submit">{% icon "arrow-up" 16 %} Submit for release approval</button></form></div>
+{% endblock %}

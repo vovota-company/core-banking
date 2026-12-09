@@ -50,6 +50,7 @@ LOCAL_APPS = [
     "core_apps.customers",
     "core_apps.aml",
     "core_apps.ledger",
+    "core_apps.payments",
 ]
 INSTALLED_APPS = DJANGO_APPS + THIRD_PARTY_APPS + LOCAL_APPS
 
@@ -131,7 +132,7 @@ X_FRAME_OPTIONS = "DENY"
 
 # --- i18n / static ----------------------------------------------------------
 LANGUAGE_CODE = "en-us"
-TIME_ZONE = "UTC"
+TIME_ZONE = os.getenv("TIME_ZONE", "Africa/Bujumbura")  # business dates, cut-offs, daily limits: local day
 USE_I18N = True
 USE_TZ = True
 STATIC_URL = "static/"
@@ -204,6 +205,25 @@ TELLER_WITHDRAWAL_APPROVAL_THRESHOLD = Decimal("3000.00")   # cash withdrawals a
 TELLER_TRANSFER_APPROVAL_THRESHOLD = Decimal("5000.00")     # counter transfers at/above need a supervisor
 KYC_REVIEW_YEARS = {"low": 3, "medium": 2, "high": 1}
 VELOCITY_MAX_PER_MINUTE = 10                        # flagged for review
+
+# ISO 20022 payments (pacs.008 over SWIFT). There is no live SWIFT connection: released messages are written
+# to the outbox folder, from where the payments team loads them into the bank's SWIFT interface.
+BANK_NAME = os.getenv("BANK_NAME", "Marov Bank")
+BANK_BIC = os.getenv("BANK_BIC", "MAROBIBI").strip().upper()   # placeholder: set the BIC SWIFT assigned to the bank
+BANK_COUNTRY = os.getenv("BANK_COUNTRY", "BI").strip().upper()
+SWIFT_OUTBOX_DIR = Path(os.getenv("SWIFT_OUTBOX_DIR", str(BASE_DIR / "var" / "swift_outbox")))
+SWIFT_FILE_FORMAT = os.getenv("SWIFT_FILE_FORMAT", "requestpayload")  # or "document" (no AppHdr, if the interface adds it)
+SWIFT_SEND_ACCC = env_bool("SWIFT_SEND_ACCC", True)  # confirm credits back to the sending bank with pacs.002 ACCC
+PACS008_UPLOAD_MAX_BYTES = 1024 * 1024
+# Payments released after the cut-off (bank's local time) settle on the next business day.
+SWIFT_CUTOFF_DEFAULT = os.getenv("SWIFT_CUTOFF_DEFAULT", "15:00")
+SWIFT_CUTOFFS = {"USD": os.getenv("SWIFT_CUTOFF_USD", "16:00"), "EUR": os.getenv("SWIFT_CUTOFF_EUR", "14:00")}
+BANK_HOLIDAYS = env_list("BANK_HOLIDAYS", "")          # YYYY-MM-DD, comma-separated: no settlement on these days
+# Sanctions screening of payment parties: name similarity (0-1) that counts as a possible match.
+SANCTIONS_MATCH_THRESHOLD = float(os.getenv("SANCTIONS_MATCH_THRESHOLD", "0.88"))
+# Countries whose payments are always held for compliance review (FATF "call for action"; review regularly).
+HIGH_RISK_COUNTRIES = env_list("HIGH_RISK_COUNTRIES", "KP,IR,MM")
+PAYMENT_DUPLICATE_WINDOW_HOURS = 48
 
 LOGGING = {
     "version": 1,

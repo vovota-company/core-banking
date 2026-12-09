@@ -1,0 +1,28 @@
+{% extends "portal/base.html" %}{% load portal_tags %}
+{% block title %}{{ message.reference }}{% endblock %}
+{% block content %}
+<div class="row" style="justify-content:space-between"><div>
+<h1>{{ message.reference }} <span class="pill {{ message.status }}">{{ message.get_status_display }}</span></h1>
+<p class="sub">{{ message.get_direction_display }} {{ message.msg_definition }} · {% if message.direction == "out" %}to{% else %}from{% endif %} {{ message.counterparty_bic|default:"unknown bank" }} · {{ message.summary }}</p></div>
+<a class="btn secondary" href="{% url 'payments:message_xml' reference=message.reference %}">{% icon "download" 16 %} Download XML</a></div>
+<div class="grid">
+<div class="card"><h2>File</h2><dl class="kv">
+  <dt>Message ID</dt><dd class="mono">{{ message.message_id }}</dd>
+  <dt>{% if message.direction == "out" %}Queued by{% else %}Imported by{% endif %}</dt><dd>{{ message.created_by.email }} · {{ message.created_at|date:"Y-m-d H:i" }}</dd>
+  {% if message.source_filename %}<dt>File name</dt><dd>{{ message.source_filename }}</dd>{% endif %}
+  {% if message.payment %}<dt>Payment</dt><dd><a class="mono" href="{% url 'payments:detail' reference=message.payment.reference %}">{{ message.payment.reference }}</a> · {{ message.payment.get_status_display }}</dd>{% endif %}
+  {% for p in received_payments %}{% if p != message.payment %}<dt>Payment</dt><dd><a class="mono" href="{% url 'payments:detail' reference=p.reference %}">{{ p.reference }}</a> · {{ p.amount|floatformat:2 }} {{ p.currency }} · {{ p.get_status_display }}</dd>{% endif %}{% endfor %}
+  {% if message.transmitted_at %}<dt>Sent through SWIFT</dt><dd>{{ message.transmitted_at|date:"Y-m-d H:i" }} by {{ message.transmitted_by.email }} · ref {{ message.swift_ack_ref }}</dd>{% endif %}
+  <dt>SHA-256</dt><dd class="mono" style="word-break:break-all">{{ message.xml_sha256 }}</dd>
+</dl></div>
+<div class="card"><h2>Next step</h2>
+{% if transmit_form %}<p>Load <span class="mono">{{ message.filename }}</span> from the SWIFT outbox folder (or the download above) into the SWIFT interface, then record the reference it gives.</p>
+<form method="post" action="{% url 'payments:message_transmitted' reference=message.reference %}" data-once>{% csrf_token %}
+{% with form=transmit_form %}{% include "portal/_form_fields.html" %}{% endwith %}<button class="btn" type="submit">{% icon "check" 16 %} Record as sent</button></form>
+{% elif message.status == "needs_action" %}<div class="alert info">Open the payment(s) listed to act on this message.</div>
+{% else %}<p class="muted">No action needed.</p>{% endif %}</div></div>
+<h2 style="margin-top:20px">Translation</h2>
+{% if error %}<div class="alert error">{{ error }}</div>{% endif %}
+{% include "payments/_sections.html" %}
+<details class="card"><summary>Original XML</summary><pre style="white-space:pre-wrap;font-size:12px">{{ message.xml }}</pre></details>
+{% endblock %}

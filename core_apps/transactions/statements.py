@@ -11,9 +11,9 @@ from .models import Transaction
 
 
 def signed_amount(txn: Transaction, account):
-    if txn.transaction_type == Transaction.Type.DEPOSIT:
+    if txn.transaction_type in (Transaction.Type.DEPOSIT, Transaction.Type.PAYMENT_IN):
         return txn.amount
-    if txn.transaction_type == Transaction.Type.WITHDRAWAL:
+    if txn.transaction_type in (Transaction.Type.WITHDRAWAL, Transaction.Type.PAYMENT_OUT):
         return -txn.amount
     return -txn.amount if txn.account_id == account.pk else txn.amount
 

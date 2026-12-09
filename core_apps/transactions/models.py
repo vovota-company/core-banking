@@ -17,6 +17,8 @@ class Transaction(TimeStampedModel):
         DEPOSIT = "deposit", "Deposit"
         WITHDRAWAL = "withdrawal", "Withdrawal"
         TRANSFER = "transfer", "Transfer"
+        PAYMENT_OUT = "payment_out", "Outgoing payment (SWIFT)"
+        PAYMENT_IN = "payment_in", "Incoming payment (SWIFT)"
 
     class Status(models.TextChoices):
         COMPLETED = "completed", "Completed"
@@ -25,6 +27,7 @@ class Transaction(TimeStampedModel):
     class Channel(models.TextChoices):
         ONLINE = "online", "Mobile banking"
         TELLER = "teller", "Teller counter"
+        SWIFT = "swift", "SWIFT (ISO 20022)"
 
     reference = models.CharField(max_length=19, unique=True, default=generate_reference, editable=False)
     transaction_type = models.CharField(max_length=12, choices=Type.choices)

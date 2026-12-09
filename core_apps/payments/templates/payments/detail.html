@@ -1,0 +1,82 @@
+{% extends "portal/base.html" %}{% load portal_tags %}
+{% block title %}{{ payment.reference }}{% endblock %}
+{% block content %}
+<div class="row" style="justify-content:space-between"><div>
+<h1>{{ payment.reference }} <span class="pill {{ payment.status }}">{{ payment.get_status_display }}</span></h1>
+<p class="sub">{{ payment.get_direction_display }} · {{ payment.get_kind_display }} · {{ payment.amount|floatformat:2 }} {{ payment.currency }} · {% if payment.direction == "out" %}to {{ payment.creditor_name }}{% else %}from {{ payment.debtor_name }}{% endif %}</p></div>
+<div class="row"><a class="btn secondary" href="{% url 'payments:xml' reference=payment.reference %}">{% icon "download" 16 %} Download XML</a>
+<a class="btn secondary" href="{% url 'payments:pdf' reference=payment.reference %}">{% icon "file-text" 16 %} Download readable PDF</a></div></div>
+{% if payment.note %}<div class="alert info">{{ payment.note }}</div>{% endif %}
+{% if payment.screening_status == "hit" or payment.screening_status == "blocked" or payment.screening_status == "cleared" %}<div class="alert {% if payment.screening_status == 'cleared' %}info{% else %}error{% endif %}"><b>Sanctions screening: {{ payment.get_screening_status_display }}.</b>
+{% for h in payment.screening_hits %} {% if h.type == "country" %}High-risk country {{ h.value }}.{% else %}"{{ h.value }}" looks like "{{ h.listed }}" ({{ h.list }} {{ h.ref }}, score {{ h.score }}).{% endif %}{% endfor %}
+{% if payment.screening_note %} Decision by {{ payment.screening_decided_by.email }}: {{ payment.screening_note }}{% endif %}</div>{% endif %}
+<div class="grid">
+<div class="card"><h2>Processing</h2><dl class="kv">
+  <dt>Our customer account</dt><dd class="mono">{% if payment.account %}{{ payment.account.account_number }} · {{ payment.account.customer.full_name }} ({{ payment.account.currency }}){% else %}not matched{% endif %}</dd>
+  <dt>Settlement</dt><dd>{{ payment.settlement_method|default:"—" }}{% if payment.correspondent %} · {{ payment.correspondent }}{% endif %}{% if payment.settlement_method == "COVE" and payment.direction == "in" %} · cover {% if payment.cover_received %}received{% else %}<b>not received yet</b>{% endif %}{% endif %}</dd>
+  {% if payment.gl_account %}<dt>GL account</dt><dd class="mono">{{ payment.gl_account }}</dd>{% endif %}
+  <dt>Prepared / imported by</dt><dd>{{ payment.created_by.email }} · {{ payment.created_at|date:"Y-m-d H:i" }}</dd>
+  {% if payment.customer_instruction_ref %}<dt>Signed instruction</dt><dd>{{ payment.customer_instruction_ref }}</dd>{% endif %}
+  {% if payment.source_filename %}<dt>File</dt><dd>{{ payment.source_filename }}</dd>{% endif %}
+  <dt>Approval</dt><dd>{% if payment.approval_reference %}<a class="mono" href="{% url 'approvals:detail' reference=payment.approval_reference %}">{{ payment.approval_reference }}</a>{% else %}—{% endif %}</dd>
+  <dt>Approved by</dt><dd>{{ payment.approved_by.email|default:"—" }}{% if payment.approved_at %} · {{ payment.approved_at|date:"Y-m-d H:i" }}{% endif %}</dd>
+  <dt>Customer transaction</dt><dd class="mono">{{ payment.transaction.reference|default:"—" }}</dd>
+  {% if payment.direction == "out" %}<dt>Sent through SWIFT</dt><dd>{% if payment.transmitted_at %}{{ payment.transmitted_at|date:"Y-m-d H:i" }} by {{ payment.transmitted_by.email }} · ref {{ payment.swift_ack_ref }}{% else %}not yet{% endif %}</dd>{% endif %}
+  {% if payment.cancellation_status %}<dt>Cancellation</dt><dd>{{ payment.get_cancellation_status_display }}{% if payment.cancellation_reason %} · {{ payment.cancellation_reason }}{% endif %}</dd>{% endif %}
+  {% if payment.return_amount %}<dt>Returned amount</dt><dd>{{ payment.return_amount|floatformat:2 }} {{ payment.currency }} · {{ payment.return_reason }}</dd>{% endif %}
+  {% if payment.last_status_code %}<dt>Latest status from the other bank</dt><dd><span class="mono">{{ payment.last_status_code }}</span> {{ payment.last_status_reason }}</dd>{% endif %}
+  {% if received_in %}<dt>Arrived in</dt><dd><a class="mono" href="{% url 'payments:message' reference=received_in.reference %}">{{ received_in.reference }}</a></dd>{% endif %}
+  <dt>XML SHA-256</dt><dd class="mono" style="word-break:break-all">{{ payment.xml_sha256 }}</dd>
+</dl></div>
+<div class="card"><h2>Next step</h2>
+{% if booking_form %}
+  <p>A bank paid us directly (pacs.009). Choose what it is for in our books; a Head of Operations approves the booking.</p>
+  <form method="post" action="{% url 'payments:credit' reference=payment.reference %}" data-once>{% csrf_token %}
+  {% with form=booking_form %}{% include "portal/_form_fields.html" %}{% endwith %}
+  <button class="btn" type="submit">{% icon "check" 16 %} Request booking approval</button></form>
+{% elif credit_form %}
+  <p>Check the beneficiary in the message against our account holder, then request the credit. A Head of Operations approves it before money reaches the account.</p>
+  <form method="post" action="{% url 'payments:credit' reference=payment.reference %}" data-once>{% csrf_token %}
+  {% with form=credit_form %}{% include "portal/_form_fields.html" %}{% endwith %}
+  <button class="btn" type="submit">{% icon "check" 16 %} Request credit approval</button></form>
+  {% if decline_form %}<details style="margin-top:14px"><summary>Decline this payment (send a pacs.002 rejection)</summary>
+  <form method="post" action="{% url 'payments:decline' reference=payment.reference %}" data-once style="margin-top:10px">{% csrf_token %}
+  {% with form=decline_form %}{% include "portal/_form_fields.html" %}{% endwith %}
+  <button class="btn danger" type="submit">{% icon "x" 16 %} Decline and notify the sending bank</button></form></details>{% endif %}
+{% elif can_refund %}
+  <p>The receiving bank rejected this payment ({{ payment.last_status_reason|default:payment.last_status_code }}). Give the money back to the customer: a Head of Operations approves the refund.</p>
+  <form method="post" action="{% url 'payments:refund' reference=payment.reference %}" data-once>{% csrf_token %}
+  <button class="btn" type="submit">{% icon "arrow-down" 16 %} Request refund to {{ payment.account.account_number }}</button></form>
+{% elif transmit_form %}
+  <p>Download the XML (or take it from the SWIFT outbox folder), load it into the SWIFT interface, then record the reference it gives.</p>
+  <form method="post" action="{% url 'payments:transmitted' reference=payment.reference %}" data-once>{% csrf_token %}
+  {% with form=transmit_form %}{% include "portal/_form_fields.html" %}{% endwith %}
+  <button class="btn" type="submit">{% icon "check" 16 %} Record as sent</button></form>
+{% elif payment.status == "return_pending" %}<div class="alert info">Waiting for a Head of Operations to approve the return.</div>
+{% elif payment.status == "on_hold" %}<div class="alert info">Held until a compliance officer reviews the possible sanctions match. Nothing has been debited.</div>
+{% elif payment.status == "pending_release" %}<div class="alert info">Waiting for a Head of Operations to release it. Nothing has been debited yet.</div>
+{% elif payment.status == "released" %}<div class="alert info">Released and debited. A Payments Officer loads the XML into the SWIFT interface and records it as sent.</div>
+{% elif payment.status == "pending_credit" %}<div class="alert info">Waiting for a Head of Operations to approve the credit.</div>
+{% elif payment.status == "refund_pending" %}<div class="alert info">Waiting for a Head of Operations to approve the refund.</div>
+{% elif not return_form and not recall_form %}<p class="muted">No action needed.</p>{% endif %}
+{% if refuse_form %}<div class="alert info" style="margin-top:12px">The sending bank asks to cancel this payment: {{ payment.cancellation_reason }}. Accept by returning it below, or refuse.</div>
+  <details style="margin-top:10px"><summary>Refuse the recall (send a camt.029)</summary>
+  <form method="post" action="{% url 'payments:refuse_recall' reference=payment.reference %}" data-once style="margin-top:10px">{% csrf_token %}
+  {% with form=refuse_form %}{% include "portal/_form_fields.html" %}{% endwith %}
+  <button class="btn danger" type="submit">{% icon "x" 16 %} Refuse the recall</button></form></details>{% endif %}
+{% if return_form %}<details style="margin-top:10px" {% if refuse_form %}open{% endif %}><summary>Return this payment to the sending bank (pacs.004){% if payment.status == "credited" %}: debits the customer{% endif %}</summary>
+  <form method="post" action="{% url 'payments:return' reference=payment.reference %}" data-once style="margin-top:10px">{% csrf_token %}
+  {% with form=return_form %}{% include "portal/_form_fields.html" %}{% endwith %}
+  <button class="btn" type="submit">{% icon "arrow-up" 16 %} Request return approval</button></form></details>{% endif %}
+{% if recall_form %}<details style="margin-top:10px"><summary>Recall this payment (send a camt.056 cancellation request)</summary>
+  <form method="post" action="{% url 'payments:recall' reference=payment.reference %}" data-once style="margin-top:10px">{% csrf_token %}
+  {% with form=recall_form %}{% include "portal/_form_fields.html" %}{% endwith %}
+  <button class="btn danger" type="submit">{% icon "x" 16 %} Send recall request</button></form></details>{% endif %}
+</div></div>
+{% if swift_messages %}<div class="card"><h2>SWIFT messages for this payment</h2><table><tr><th>Message</th><th>Direction</th><th>Type</th><th>Bank</th><th>Status</th><th>Summary</th><th>Date</th></tr>
+{% for m in swift_messages %}<tr><td class="mono"><a href="{% url 'payments:message' reference=m.reference %}">{{ m.reference }}</a></td><td>{{ m.get_direction_display }}</td><td class="mono">{{ m.msg_type }}</td><td class="mono">{{ m.counterparty_bic }}</td><td><span class="pill {{ m.status }}">{{ m.get_status_display }}</span></td><td>{{ m.summary }}</td><td>{{ m.created_at|date:"Y-m-d H:i" }}</td></tr>{% endfor %}</table></div>{% endif %}
+<h2 style="margin-top:20px">Translation</h2>
+{% if error %}<div class="alert error">{{ error }}</div>{% endif %}
+{% include "payments/_sections.html" %}
+<details class="card"><summary>Original XML</summary><pre style="white-space:pre-wrap;font-size:12px">{{ payment.xml }}</pre></details>
+{% endblock %}

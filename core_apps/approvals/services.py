@@ -70,6 +70,7 @@ def decide(req_id, checker, *, approve: bool, comment: str = "", request=None) -
             req.save()
             audit(request, "approval_rejected", actor=checker, object_type="approval", object_id=str(req.pk),
                   reference=req.reference, detail=comment)
+            _not_executed(req)
             return req
         try:
             with transaction.atomic():  # rolls back any partial execution if it fails
@@ -81,9 +82,16 @@ def decide(req_id, checker, *, approve: bool, comment: str = "", request=None) -
             req.save()
             audit(request, "approval_failed", actor=checker, success=False, object_type="approval",
                   object_id=str(req.pk), reference=req.reference, failure_reason=reason)
+            _not_executed(req)
             return req
         req.status, req.result_reference = ApprovalRequest.Status.APPROVED, str(result or "")[:40]
         req.save()
         audit(request, "approval_approved", actor=checker, object_type="approval", object_id=str(req.pk),
               reference=req.reference, detail=f"{req.kind} -> {req.result_reference}")
         return req
+
+
+def _not_executed(req: ApprovalRequest) -> None:
+    hook = KINDS[req.kind].on_not_executed
+    if hook is not None:
+        hook(req)

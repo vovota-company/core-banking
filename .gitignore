@@ -15,6 +15,7 @@ db.sqlite3-shm
 .envs/.env.local
 .env
 media/
+var/
 staticfiles/
 
 # OS / editors

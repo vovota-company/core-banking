@@ -4,7 +4,7 @@ from django.urls import reverse
 
 from .rbac import has_any
 
-APPROVER_PERMS = ("teller.approve", "accounts.approve", "gl.journal_approve")
+APPROVER_PERMS = ("teller.approve", "accounts.approve", "gl.journal_approve", "payments.approve")
 
 # (section, label, url name, icon, any-of permissions)  - empty perms = every staff member
 MENU = [
@@ -22,7 +22,18 @@ MENU = [
     ("Branch & teller", "Trace reference", "teller:trace", "link", ("teller.session", "teller.journal_all")),
     ("Branch & teller", "Teller journal", "teller:journal", "file-text", ("teller.session", "teller.journal_all")),
     ("Branch & teller", "Till review", "teller:till_review", "banknote", ("teller.tills_review",)),
+    ("Payments", "SWIFT payments", "payments:list", "transfer", ("payments.view",)),
+    ("Payments", "New outgoing payment", "payments:new", "arrow-up", ("payments.initiate",)),
+    ("Payments", "New bank transfer", "payments:bank_transfer", "landmark", ("payments.bank_transfer",)),
+    ("Payments", "Import SWIFT file", "payments:import", "arrow-down", ("payments.receive",)),
+    ("Payments", "SWIFT outbox", "payments:outbox", "inbox", ("payments.initiate", "payments.approve")),
+    ("Payments", "SWIFT messages", "payments:messages", "file-text", ("payments.view",)),
+    ("Payments", "Correspondent accounts", "payments:correspondents", "building",
+     ("payments.view", "payments.correspondents")),
+    ("Payments", "Translate a message", "payments:translate", "file-text", ("payments.view",)),
     ("Compliance", "AML alerts", "aml:list", "alert", ("aml.view",)),
+    ("Compliance", "Payment screening", "payments:screening", "shield-check", ("aml.investigate",)),
+    ("Compliance", "Sanctions lists", "payments:sanctions", "lock", ("sanctions.manage", "aml.view")),
     ("Finance", "Chart of accounts", "ledger:chart", "book", ("gl.view",)),
     ("Finance", "Journals", "ledger:journals", "file-text", ("gl.view",)),
     ("Finance", "New manual journal", "ledger:journal_new", "plus", ("gl.journal_create",)),

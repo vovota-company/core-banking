@@ -181,3 +181,56 @@ def transfer(
     post_customer_transaction(txn)  # double-entry journal, same DB transaction
     _flag_if_suspicious(txn, actor, ip)
     return txn
+
+
+def _require_bank_staff(actor) -> None:
+    if actor is None or getattr(actor, "role", "customer") == "customer":
+        raise BankingError("SWIFT payments are posted only by the bank's payments department.")
+
+
+@db_transaction.atomic
+def swift_debit(
+    *, account_id, amount: Decimal, currency: str, actor, description: str = "", approved_by=None, ip=None,
+    counter_gl=None,
+) -> Transaction:
+    """Debit a customer for an outgoing ISO 20022 (pacs.008) payment that has passed maker/checker."""
+    _require_bank_staff(actor)
+    account = _lock_accounts(account_id)[account_id]
+    _require_active(account)
+    if account.currency != currency:
+        raise BankingError(f"The payment is in {currency} but account {account.account_number} is in {account.currency}.")
+    if account.balance < amount:
+        raise InsufficientFunds()
+    account.balance -= amount
+    _save(account)
+    txn = Transaction.objects.create(
+        transaction_type=Transaction.Type.PAYMENT_OUT, amount=amount, currency=account.currency, account=account,
+        balance_after=account.balance, description=description[:255], created_by=actor,
+        channel=Transaction.Channel.SWIFT, branch=getattr(actor, "branch", None),
+    )
+    post_customer_transaction(txn, approved_by=approved_by, counter_gl=counter_gl)
+    _flag_if_suspicious(txn, actor, ip)
+    return txn
+
+
+@db_transaction.atomic
+def swift_credit(
+    *, account_id, amount: Decimal, currency: str, actor, description: str = "", approved_by=None, ip=None,
+    counter_gl=None,
+) -> Transaction:
+    """Credit a beneficiary with an incoming ISO 20022 (pacs.008) payment that has passed maker/checker."""
+    _require_bank_staff(actor)
+    account = _lock_accounts(account_id)[account_id]
+    _require_active(account)
+    if account.currency != currency:
+        raise BankingError(f"The payment is in {currency} but account {account.account_number} is in {account.currency}.")
+    account.balance += amount
+    _save(account)
+    txn = Transaction.objects.create(
+        transaction_type=Transaction.Type.PAYMENT_IN, amount=amount, currency=account.currency, account=account,
+        balance_after=account.balance, description=description[:255], created_by=actor,
+        channel=Transaction.Channel.SWIFT, branch=getattr(actor, "branch", None),
+    )
+    post_customer_transaction(txn, approved_by=approved_by, counter_gl=counter_gl)
+    _flag_if_suspicious(txn, actor, ip)
+    return txn

@@ -12,6 +12,7 @@ from .models import ChartAccount, Journal, JournalLine
 
 CASH = "1010"
 DEPOSITS = "2010"
+NOSTRO = "1030"
 
 DEFAULT_CHART = [
     ("1010", "Cash in tills and vaults", "asset", True),
@@ -22,6 +23,7 @@ DEFAULT_CHART = [
     ("2010", "Customer deposits", "liability", True),
     ("2020", "Interest payable", "liability", False),
     ("2030", "Taxes payable", "liability", False),
+    ("2040", "Due to banks (vostro accounts)", "liability", False),
     ("3010", "Share capital", "equity", False),
     ("3020", "Retained earnings", "equity", False),
     ("4010", "Fee and commission income", "income", False),
@@ -77,18 +79,24 @@ def post_journal(*, source, description, currency, lines, created_by=None, appro
     return journal
 
 
-def post_customer_transaction(txn) -> Journal:
+def post_customer_transaction(txn, approved_by=None, counter_gl=None) -> Journal:
     """Automatic posting rule for a customer Transaction (called inside the same DB transaction)."""
     kind = txn.transaction_type
     if kind == "deposit":
         lines = [(CASH, txn.amount, 0, "Cash received"), (DEPOSITS, 0, txn.amount, txn.account.account_number)]
     elif kind == "withdrawal":
         lines = [(DEPOSITS, txn.amount, 0, txn.account.account_number), (CASH, 0, txn.amount, "Cash paid out")]
+    elif kind == "payment_out":  # money leaves through our correspondent (nostro) account
+        lines = [(DEPOSITS, txn.amount, 0, txn.account.account_number),
+                 (counter_gl or NOSTRO, 0, txn.amount, "SWIFT out")]
+    elif kind == "payment_in":  # our correspondent received the funds for us
+        lines = [(counter_gl or NOSTRO, txn.amount, 0, "SWIFT in"), (DEPOSITS, 0, txn.amount, txn.account.account_number)]
     else:
         lines = [(DEPOSITS, txn.amount, 0, f"From {txn.account.account_number}"),
                  (DEPOSITS, 0, txn.amount, f"To {txn.counterparty_account.account_number}")]
     return post_journal(source=kind, description=f"{txn.get_transaction_type_display()} {txn.reference}",
-                        currency=txn.currency, lines=lines, created_by=txn.created_by, source_ref=txn.reference)
+                        currency=txn.currency, lines=lines, created_by=txn.created_by, source_ref=txn.reference,
+                        approved_by=approved_by)
 
 
 @transaction.atomic

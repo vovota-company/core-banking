@@ -66,10 +66,10 @@
     .btn:disabled { opacity:.55; cursor:wait; }
     .row { display:flex; gap:10px; flex-wrap:wrap; align-items:center; }
     .pill { display:inline-block; padding:2px 10px; border-radius:99px; font-size:12px; font-weight:600; background:#eaeff5; color:#33475b; white-space:nowrap; }
-    .pill.ok,.pill.active,.pill.deposit,.pill.approved,.pill.verified,.pill.completed,.pill.closed_ok { background:#dcf5ea; color:var(--ok); }
-    .pill.failed,.pill.frozen,.pill.closed,.pill.withdrawal,.pill.rejected,.pill.high { background:#fde4e1; color:var(--bad); }
+    .pill.ok,.pill.active,.pill.deposit,.pill.payment_in,.pill.credited,.pill.released,.pill.transmitted,.pill.processed,.pill.refunded,.pill.returned,.pill.queued,.pill.approved,.pill.verified,.pill.completed,.pill.closed_ok { background:#dcf5ea; color:var(--ok); }
+    .pill.failed,.pill.frozen,.pill.closed,.pill.withdrawal,.pill.payment_out,.pill.rejected_remote,.pill.returned_remote,.pill.declined,.pill.rejected,.pill.high { background:#fde4e1; color:var(--bad); }
     .pill.transfer,.pill.info,.pill.new { background:#e0edfa; color:#1d4f7c; }
-    .pill.warn,.pill.pending,.pill.pending_review,.pill.pending_approval,.pill.under_review,.pill.escalated,.pill.medium,.pill.info_requested { background:#fff1cc; color:var(--warn); }
+    .pill.warn,.pill.pending,.pill.pending_release,.pill.on_hold,.pill.pending_credit,.pill.refund_pending,.pill.return_pending,.pill.needs_action,.pill.received,.pill.pending_review,.pill.pending_approval,.pill.under_review,.pill.escalated,.pill.medium,.pill.info_requested { background:#fff1cc; color:var(--warn); }
     .mono { font-family:ui-monospace,Menlo,Consolas,monospace; font-size:13px; }
     .muted { color:var(--muted); } .big { font-size:26px; font-weight:700; font-variant-numeric:tabular-nums; }
     .kv { display:grid; grid-template-columns:190px 1fr; gap:8px 14px; } .kv dt { color:var(--muted); } .kv dd { margin:0; }
@@ -133,7 +133,11 @@
 <script>
   document.querySelectorAll('form[data-once]').forEach(function (f) {
     f.addEventListener('submit', function () {
-      f.querySelectorAll('button[type=submit]').forEach(function (b) { b.disabled = true; });
+      // Disable after the browser has read the form: a button disabled during the submit event is left out of
+      // the data, which would drop the clicked button's name/value (e.g. decision=approve).
+      setTimeout(function () {
+        f.querySelectorAll('button[type=submit]').forEach(function (b) { b.disabled = true; });
+      }, 0);
     });
   });
 </script>

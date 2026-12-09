@@ -1,0 +1,17 @@
+{% extends "portal/base.html" %}{% load portal_tags %}
+{% block title %}Payment screening{% endblock %}
+{% block content %}
+<h1>Payment screening</h1>
+<p class="sub">Payments whose other party looks like a name on a sanctions list, or whose country is high-risk. Clear a false positive to let the payment continue; block a true match to stop it (an AML alert is opened for the MLRO). You cannot decide a payment you prepared or imported.</p>
+<div class="card"><h2>Waiting for a decision ({{ held|length }})</h2><div class="table-wrap"><table><tr><th>Payment</th><th>Direction</th><th>Party screened</th><th>Possible matches</th><th class="num">Amount</th><th>Decision</th></tr>
+{% for p in held %}<tr><td class="mono"><a href="{% url 'payments:detail' reference=p.reference %}">{{ p.reference }}</a></td><td>{{ p.get_direction_display }}</td><td>{{ p.counterparty_name }}</td>
+<td>{% for h in p.screening_hits %}<div>{% if h.type == "country" %}High-risk country <b>{{ h.value }}</b>{% else %}<b>{{ h.listed }}</b> · {{ h.list }} {{ h.ref }} · score {{ h.score }}{% endif %}</div>{% endfor %}</td>
+<td class="num">{{ p.amount|floatformat:2 }} {{ p.currency }}</td>
+<td><form method="post" data-once>{% csrf_token %}<input type="hidden" name="payment" value="{{ p.reference }}">
+<input type="text" name="note" placeholder="Reason (required)" required style="max-width:220px">
+<div class="row" style="margin-top:6px"><button class="btn green sm" name="decision" value="clear">Clear (false positive)</button><button class="btn danger sm" name="decision" value="block">Block (true match)</button></div></form></td></tr>
+{% empty %}<tr><td colspan="6" class="empty">Nothing waiting.</td></tr>{% endfor %}</table></div></div>
+<div class="card"><h2>Recent decisions</h2><table><tr><th>Payment</th><th>Decision</th><th>By</th><th>When</th><th>Reason</th></tr>
+{% for p in decided %}<tr><td class="mono"><a href="{% url 'payments:detail' reference=p.reference %}">{{ p.reference }}</a></td><td>{{ p.get_screening_status_display }}</td><td>{{ p.screening_decided_by.email }}</td><td>{{ p.screening_decided_at|date:"Y-m-d H:i" }}</td><td>{{ p.screening_note }}</td></tr>
+{% empty %}<tr><td colspan="5" class="empty">None yet.</td></tr>{% endfor %}</table></div>
+{% endblock %}

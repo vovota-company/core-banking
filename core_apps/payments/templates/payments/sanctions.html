@@ -1,0 +1,14 @@
+{% extends "portal/base.html" %}{% load portal_tags %}
+{% block title %}Sanctions lists{% endblock %}
+{% block content %}
+<h1>Sanctions lists</h1>
+<p class="sub">{{ active }} active names. Every outgoing beneficiary and incoming payer is screened against them (similar spellings and word order included). Keep the lists current: import the official consolidated lists (UN, OFAC, EU, national) as CSV.</p>
+<div class="card"><form method="get" class="row" style="margin-bottom:12px"><input type="text" name="q" value="{{ q }}" placeholder="Name, alias or reference" style="max-width:300px"><button class="btn secondary" type="submit">Search</button></form>
+<div class="table-wrap"><table><tr><th>Name</th><th>Aliases</th><th>Country</th><th>List</th><th>Ref</th><th>Status</th>{% if can %}<th></th>{% endif %}</tr>
+{% for e in page %}<tr><td>{{ e.name }}</td><td>{{ e.aliases|truncatechars:60 }}</td><td>{{ e.country }}</td><td>{{ e.source }}</td><td class="mono">{{ e.list_ref }}</td><td><span class="pill {% if e.is_active %}active{% else %}closed{% endif %}">{% if e.is_active %}Active{% else %}Inactive{% endif %}</span></td>
+{% if can %}<td><form method="post">{% csrf_token %}<input type="hidden" name="action" value="toggle"><button class="btn secondary sm" name="entry" value="{{ e.pk }}">{% if e.is_active %}Deactivate{% else %}Activate{% endif %}</button></form></td>{% endif %}</tr>
+{% empty %}<tr><td colspan="7" class="empty">No entries.</td></tr>{% endfor %}</table></div>
+<div class="row" style="margin-top:12px">{% if page.has_previous %}<a class="btn secondary sm" href="?q={{ q }}&page={{ page.previous_page_number }}">←</a>{% endif %}<span class="muted">Page {{ page.number }} of {{ page.paginator.num_pages }}</span>{% if page.has_next %}<a class="btn secondary sm" href="?q={{ q }}&page={{ page.next_page_number }}">→</a>{% endif %}</div></div>
+{% if can %}<div class="grid"><div class="card"><h2>Add a name</h2><form method="post" data-once>{% csrf_token %}<input type="hidden" name="action" value="add">{% include "portal/_form_fields.html" %}<button class="btn" type="submit">{% icon "plus" 16 %} Add</button></form></div>
+<div class="card"><h2>Import a list (CSV)</h2><form method="post" enctype="multipart/form-data" data-once>{% csrf_token %}<input type="hidden" name="action" value="import">{% with form=upload %}{% include "portal/_form_fields.html" %}{% endwith %}<button class="btn" type="submit">{% icon "download" 16 %} Import</button></form></div></div>{% endif %}
+{% endblock %}

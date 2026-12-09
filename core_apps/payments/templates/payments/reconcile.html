@@ -1,0 +1,26 @@
+{% extends "portal/base.html" %}{% load portal_tags %}
+{% block title %}Reconcile {{ corr.bic }} {{ corr.currency }}{% endblock %}
+{% block content %}
+<h1>Reconcile nostro {{ corr.bic }} {{ corr.currency }}</h1>
+<p class="sub">{{ corr.bank_name }} · account {{ corr.account_number }} · GL {{ corr.gl_code }}. Import the bank's camt.053 statements or camt.054 notifications under <a href="{% url 'payments:import' %}">Import SWIFT file</a>; entries that carry our references are matched automatically.</p>
+<div class="grid">
+<div class="card"><h2>Balance</h2><dl class="kv">
+{% if latest %}<dt>Statement closing balance</dt><dd class="big">{{ latest.closing_balance|floatformat:2 }} {{ corr.currency }}</dd><dt>Statement</dt><dd>{{ latest.statement_id }} · to {{ latest.to_date|default:"—" }}</dd>{% else %}<dt>Statement</dt><dd>No statement with a closing balance yet</dd>{% endif %}
+<dt>Our GL {{ corr.gl_code }}{% if latest.to_date %} at {{ latest.to_date }}{% endif %}</dt><dd class="big">{{ gl_balance|floatformat:2 }} {{ corr.currency }}</dd>
+{% if difference is not None %}<dt>Difference</dt><dd class="big" style="color:{% if difference %}var(--bad){% else %}var(--ok){% endif %}">{{ difference|floatformat:2 }}</dd>{% endif %}
+</dl>{% if difference %}<p class="muted">A difference is explained by the open items below: entries the bank booked that we have not, and payments we booked that the bank has not shown yet.</p>{% endif %}</div>
+<div class="card"><h2>Booked by us, not yet on a statement ({{ not_on_statement|length }})</h2><table><tr><th>Payment</th><th>Released</th><th class="num">Amount</th></tr>
+{% for p in not_on_statement %}<tr><td class="mono"><a href="{% url 'payments:detail' reference=p.reference %}">{{ p.reference }}</a></td><td>{{ p.approved_at|date:"Y-m-d" }}</td><td class="num">−{{ p.amount|floatformat:2 }}</td></tr>{% empty %}<tr><td colspan="3" class="empty">None.</td></tr>{% endfor %}</table></div></div>
+<div class="card"><h2>Statement entries to reconcile ({{ rows|length }})</h2><div class="table-wrap"><table><tr><th>Booked</th><th class="num">Amount</th><th>References</th><th>Reconcile</th></tr>
+{% for e, candidates in rows %}<tr><td>{{ e.booking_date|default:"—" }}</td><td class="num">{% if e.is_credit %}+{% else %}−{% endif %}{{ e.amount|floatformat:2 }}</td>
+<td style="max-width:340px"><span class="mono">{{ e.uetr|default:e.end_to_end_id }}</span> {{ e.servicer_ref }} {{ e.info }}</td>
+<td>{% if can %}
+{% if candidates %}<form method="post" class="row" style="margin-bottom:6px">{% csrf_token %}<input type="hidden" name="entry" value="{{ e.pk }}"><input type="hidden" name="action" value="match">
+<select name="payment" style="max-width:220px">{% for p in candidates %}<option value="{{ p.reference }}">{{ p.reference }} · {{ p.counterparty_name|truncatechars:20 }}</option>{% endfor %}</select><button class="btn secondary sm" type="submit">Match</button></form>{% endif %}
+<form method="post" class="row">{% csrf_token %}<input type="hidden" name="entry" value="{{ e.pk }}"><input type="hidden" name="action" value="explain">
+<input type="text" name="explanation" placeholder="What is it? e.g. correspondent charges" style="max-width:220px" required>
+<select name="book_to_gl" style="max-width:200px"><option value="">Do not book</option>{% for code, label in gl_choices %}<option value="{{ code }}">Book to {{ label }}</option>{% endfor %}</select>
+<button class="btn secondary sm" type="submit">Explain</button></form>
+{% else %}<span class="muted">Open</span>{% endif %}</td></tr>
+{% empty %}<tr><td colspan="4" class="empty">Nothing to reconcile.</td></tr>{% endfor %}</table></div></div>
+{% endblock %}
