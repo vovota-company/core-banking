@@ -30,7 +30,9 @@ BODIES = {
     "PmtRtr": "pacs.004",
     "FICdtTrf": "pacs.009",
     "FIToFIPmtCxlReq": "camt.056",
+    "NtfctnToRcv": "camt.057",
     "RsltnOfInvstgtn": "camt.029",
+    "BkToCstmrAcctRpt": "camt.052",
     "BkToCstmrStmt": "camt.053",
     "BkToCstmrDbtCdtNtfctn": "camt.054",
 }
@@ -41,6 +43,8 @@ DESCRIPTIONS = {
     "pacs.009": "Financial institution credit transfer: bank-to-bank payment, or the cover for a customer payment",
     "camt.056": "Cancellation request: the sender asks to stop or recall a payment",
     "camt.029": "Resolution of investigation: the answer to a cancellation request",
+    "camt.052": "Intraday account report: bookings on an account so far today (for information)",
+    "camt.057": "Notice to receive: a bank tells the account-holding bank that money is coming to the account",
     "camt.053": "Account statement: end-of-day statement of an account (e.g. our nostro)",
     "camt.054": "Debit/credit notification: one or more bookings on an account (e.g. our nostro)",
 }

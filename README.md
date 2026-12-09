@@ -31,7 +31,7 @@ python manage.py runserver
 * Real installation: skip `seed_demo`; create the Django superuser with `python manage.py createsuperuser`
   (asks for email, names and password; nothing is stored in git); create the first administrator with
   `python manage.py create_staff you@bank.bi --role system_admin --branch HO`, then add staff from **Administration → Staff users**.
-* Tests: `python manage.py test core_apps` (165 tests).
+* Tests: `python manage.py test core_apps` (171 tests).
 
 ## How security works
 
@@ -114,7 +114,9 @@ connection in this system: a Payments Officer loads each file and records the re
 | pacs.002 status report | ACCC after crediting; RJCT when we decline | Updates our payment (ACCC completes it, RJCT leads to a refund) |
 | pacs.004 return | Return of an incoming payment (debits the customer if already credited) | Return of our payment: refund the customer the returned amount |
 | camt.056 / camt.029 recall | Recall our payment / answer a recall (refuse) | Recall of a payment we received / answer to our recall |
-| camt.053 / camt.054 statement | – | Nostro statement, auto-matched to payments, reconciliation |
+| camt.053 / camt.054 statement | Statement of a vostro account, built from our ledger, to the bank that holds it | Nostro statement, auto-matched to payments, reconciliation |
+| camt.052 intraday report | – | Kept for information during the day (reconciliation uses camt.053) |
+| camt.057 notice to receive | Tell our nostro bank that money is coming (e.g. a treasury deal) | Money announced to us; linked to the payment by UETR when it arrives |
 
 Any of these files can be read in plain language (**Translate a message**, nothing stored), and every stored payment
 and message can be downloaded as XML or as a readable PDF. Views and downloads are audited.
@@ -126,10 +128,10 @@ and message can be downloaded as XML or as a readable PDF. Views and downloads a
 | Translate, read, download | Payments Officer, Head of Operations, Treasury Dealer, Compliance Officer, MLRO, Finance Officer, CFO, Internal Auditor (`payments.view`) |
 | Prepare outgoing customer payments, record transmission, recall | Payments Officer (`payments.initiate`) |
 | Import incoming files, request credits, decline, return, refund, refuse recalls | Payments Officer (`payments.receive`) |
-| Prepare bank-to-bank transfers (pacs.009) | Treasury Dealer (`payments.bank_transfer`) |
+| Prepare bank-to-bank transfers (pacs.009), send notices to receive (camt.057) | Treasury Dealer (`payments.bank_transfer`) |
 | Release outgoing, approve credits, returns, refunds, bookings | Head of Operations (`payments.approve`), never the maker |
 | Nostro / vostro correspondent accounts | Head of Operations, CFO (`payments.correspondents`) |
-| Reconcile nostro statements | Payments Officer, Finance Officer (`payments.reconcile`); charges booked through a manual journal approved by the CFO |
+| Reconcile nostro statements, send vostro statements | Payments Officer, Finance Officer (`payments.reconcile`); charges booked through a manual journal approved by the CFO |
 | Sanctions review of held payments | Compliance Officer, MLRO (`aml.investigate`), never the maker |
 | Sanctions lists (add, CSV import) | Compliance Officer, MLRO (`sanctions.manage`) |
 
@@ -160,7 +162,7 @@ Set in `.envs/.env.local` before real use: `BANK_BIC` (placeholder `MAROBIBI`), 
 | Teller, tills, vault (8) | Built for tills and cash operations (open/close, counted vs expected, variance). Vault and inter-till transfers not built |
 | General ledger (12) | Built – chart of accounts, journals, manual journal with approval, reversal, trial balance |
 | Audit (17) | Built – hash chain, verify, export |
-| Payments / ISO 20022 | Built – pacs.008, pacs.009 (core and COV), pacs.002, pacs.004, camt.056/029, camt.053/054 with nostro reconciliation, sanctions screening, cut-offs. No live SWIFT link (outbox files), no local clearing (ACH/RTGS) |
+| Payments / ISO 20022 | Built – pacs.008, pacs.009 (core and COV), pacs.002, pacs.004, camt.056/029, camt.052/053/054/057, nostro reconciliation and vostro statements, sanctions screening, cut-offs. No live SWIFT link (outbox files), no local clearing (ACH/RTGS) |
 | Mobile banking | Built – banker-linked accounts, full history incl. teller operations, transfers, cards. No cash in or out |
 
 **Not built** (outside this delivery): local clearing (ACH / RTGS), a live SWIFT connection, lending and credit workflows, treasury and FX,

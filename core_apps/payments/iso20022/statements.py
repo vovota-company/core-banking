@@ -1,15 +1,17 @@
-"""camt.053 (bank to customer statement) and camt.054 (debit/credit notification), read on input.
+"""camt.052 (intraday account report), camt.053 (statement) and camt.054 (debit/credit notification).
 
-Our correspondents send these for our nostro accounts: they are what reconciliation compares with our books.
-Both versions 001.xx are read; entries carry the references (UETR, end-to-end ID, instruction ID) used to
-match them with our payments.
+In: our correspondents send these for our nostro accounts; camt.053/054 are what reconciliation compares with
+our books, camt.052 is for information during the day. Any version 001.xx is read; entries carry the references
+(UETR, end-to-end ID, instruction ID) used to match them with our payments.
+
+Out: we send camt.053.001.08 statements of the vostro accounts other banks hold with us (`build_053`).
 """
 
 from dataclasses import dataclass, field
 from datetime import date
 from decimal import Decimal
 
-from .common import IsoError, Reader, detect, money
+from .common import XSD, IsoError, Reader, agent, amount_text, detect, document, finish, money, sub
 from .pacs008 import header_rows, when
 
 BALANCE_TYPES = {"OPBD": "Opening booked", "CLBD": "Closing booked", "CLAV": "Closing available",
@@ -36,9 +38,15 @@ class Entry:
     reversal: bool = False
 
 
+NAMESPACE_053 = XSD + "camt.053.001.08"
+MSG_DEF_053 = "camt.053.001.08"
+KINDS = {"camt.052": ("Rpt", "Intraday account report"), "camt.053": ("Stmt", "Account statement"),
+         "camt.054": ("Ntfctn", "Debit/credit notification")}
+
+
 @dataclass
 class Statement:
-    kind: str = "camt.053"         # camt.053 or camt.054
+    kind: str = "camt.053"         # camt.052, camt.053 or camt.054
     message_id: str = ""
     created_at: str = ""
     statement_id: str = ""
@@ -66,11 +74,12 @@ def _date(r, el, path):
 
 def parse(data, detected=None) -> Statement:
     d = detected or detect(data)
-    if d.name not in ("camt.053", "camt.054"):
-        raise IsoError(f"This is a {d.name} message, not a camt.053 statement or camt.054 notification.")
+    if d.name not in KINDS:
+        raise IsoError(f"This is a {d.name} message, not a camt.052 report, camt.053 statement or camt.054 "
+                       "notification.")
     r, body = Reader(d.namespace), d.body
     hdr = r.find(body, "GrpHdr")
-    block = "Stmt" if d.name == "camt.053" else "Ntfctn"
+    block = KINDS[d.name][0]
     nodes = r.findall(body, block)
     if not nodes:
         raise IsoError(f"The {d.name} holds no {block}.")
@@ -122,7 +131,7 @@ def parse(data, detected=None) -> Statement:
 
 def translate(st: Statement) -> list[dict]:
     rows = [
-        ("Type", st.kind, "Account statement" if st.kind == "camt.053" else "Debit/credit notification"),
+        ("Type", st.kind, KINDS.get(st.kind, ("", st.kind))[1]),
         ("Message ID", st.message_id, ""), ("Created", when(st.created_at), ""),
         ("Account", st.account or "—", f"{st.currency} at {st.servicer_bic or 'unknown bank'}"),
         ("Statement", f"{st.statement_id} {('#' + st.sequence) if st.sequence else ''}".strip(), ""),
@@ -135,3 +144,82 @@ def translate(st: Statement) -> list[dict]:
                                        e.servicer_ref and f"Ref {e.servicer_ref}", e.info] if x)) for e in st.entries]
     sections.append({"title": f"Entries ({len(st.entries)})", "rows": entries or [("—", "No entries", "")]})
     return sections
+
+
+# ------------------------------------------------------------------ output: vostro statements
+# Bank transaction codes (ISO external code set) for the entries we write.
+BTC_RECEIVED_XB = ("PMNT", "RCDT", "XBCT")     # received cross-border credit transfer
+BTC_ISSUED_XB = ("PMNT", "ICDT", "XBCT")       # issued cross-border credit transfer
+BTC_FI_RECEIVED = ("PMNT", "RCDT", "FICT")     # received financial institution credit transfer
+BTC_FI_ISSUED = ("PMNT", "ICDT", "FICT")
+BTC_OTHER = ("PMNT", "MCOP", "OTHR")           # miscellaneous
+
+
+def _bal(stmt, code, amount: Decimal, ccy, on: date):
+    b = sub(stmt, "Bal")
+    sub(sub(sub(b, "Tp"), "CdOrPrtry"), "Cd", code)
+    sub(b, "Amt", amount_text(abs(amount)), Ccy=ccy)
+    sub(b, "CdtDbtInd", "DBIT" if amount < 0 else "CRDT")
+    sub(sub(b, "Dt"), "Dt", on.isoformat())
+
+
+def build_053(st: Statement):
+    """camt.053.001.08 for one account. Balances are from the account holder's point of view: a positive
+    amount is money we owe them (CRDT). `st.balances` holds ("OPBD"/"CLBD", signed amount, date)."""
+    doc, root = document(NAMESPACE_053, "BkToCstmrStmt")
+    hdr = sub(root, "GrpHdr")
+    sub(hdr, "MsgId", st.message_id[:35])
+    sub(hdr, "CreDtTm", st.created_at)
+    s = sub(root, "Stmt")
+    sub(s, "Id", st.statement_id[:35])
+    if st.sequence:
+        sub(s, "ElctrncSeqNb", st.sequence)
+    sub(s, "CreDtTm", st.created_at)
+    if st.from_date and st.to_date:
+        ft = sub(s, "FrToDt")
+        sub(ft, "FrDtTm", f"{st.from_date.isoformat()}T00:00:00")
+        sub(ft, "ToDtTm", f"{st.to_date.isoformat()}T23:59:59")
+    acct = sub(s, "Acct")
+    sub(sub(sub(acct, "Id"), "Othr"), "Id", st.account)
+    sub(acct, "Ccy", st.currency)
+    agent(acct, "Svcr", st.servicer_bic)
+    for code, amount, on in st.balances:
+        _bal(s, code, amount, st.currency, on)
+    for e in st.entries:
+        n = sub(s, "Ntry")
+        if e.entry_ref:
+            sub(n, "NtryRef", e.entry_ref[:35])
+        sub(n, "Amt", amount_text(e.amount), Ccy=e.currency or st.currency)
+        sub(n, "CdtDbtInd", "CRDT" if e.credit else "DBIT")
+        if e.reversal:
+            sub(n, "RvslInd", "true")
+        sub(sub(n, "Sts"), "Cd", e.status or "BOOK")
+        if e.booking_date:
+            sub(sub(n, "BookgDt"), "Dt", e.booking_date.isoformat())
+        if e.value_date:
+            sub(sub(n, "ValDt"), "Dt", e.value_date.isoformat())
+        sub(n, "AcctSvcrRef", e.servicer_ref[:35])
+        domain, family, sub_family = (e.bank_code.split("/") + ["", "", ""])[:3] if e.bank_code else BTC_OTHER
+        btc = sub(sub(n, "BkTxCd"), "Domn")
+        sub(btc, "Cd", domain)
+        fam = sub(btc, "Fmly")
+        sub(fam, "Cd", family)
+        sub(fam, "SubFmlyCd", sub_family)
+        if e.uetr or e.end_to_end_id or e.instruction_id or e.message_id:
+            tx = sub(sub(n, "NtryDtls"), "TxDtls")
+            refs = sub(tx, "Refs")
+            if e.message_id:
+                sub(refs, "MsgId", e.message_id[:35])
+            sub(refs, "AcctSvcrRef", e.servicer_ref[:35])
+            if e.instruction_id:
+                sub(refs, "InstrId", e.instruction_id[:35])
+            sub(refs, "EndToEndId", (e.end_to_end_id or "NOTPROVIDED")[:35])
+            if e.uetr:
+                sub(refs, "UETR", e.uetr)
+            sub(tx, "Amt", amount_text(e.amount), Ccy=e.currency or st.currency)
+            sub(tx, "CdtDbtInd", "CRDT" if e.credit else "DBIT")
+            if e.info:
+                sub(sub(tx, "RmtInf"), "Ustrd", e.info[:140])
+        elif e.info:
+            sub(n, "AddtlNtryInf", e.info[:500])
+    return finish(doc, NAMESPACE_053)

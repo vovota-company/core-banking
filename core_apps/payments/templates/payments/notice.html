@@ -1,0 +1,8 @@
+{% extends "portal/base.html" %}{% load portal_tags %}
+{% block title %}Notice to receive{% endblock %}
+{% block content %}
+<h1>Notice to receive (camt.057)</h1>
+<p class="sub">Tell the bank that holds one of our nostro accounts that money is coming to it (for example the other leg of a treasury deal), so they expect it. This moves no money: the file goes to the SWIFT outbox and is audited.</p>
+<div class="card" style="max-width:760px"><form method="post" data-once>{% csrf_token %}{% include "portal/_form_fields.html" %}
+<button class="btn" type="submit">{% icon "arrow-up" 16 %} Put in the SWIFT outbox</button></form></div>
+{% endblock %}
