@@ -1,0 +1,7 @@
+{% extends "portal/base.html" %}{% load portal_tags %}
+{% block title %}Interbank FX deal{% endblock %}
+{% block content %}
+<h1>Interbank FX deal</h1>
+<p class="sub">Record a deal agreed with another bank. The CFO approves it; then the legs are booked on our nostros (or settlement account 1020 for the base currency) and the open positions move. Send the deal confirmation through your usual channel.</p>
+<div class="card" style="max-width:760px"><form method="post" data-once>{% csrf_token %}{% include "portal/_form_fields.html" %}<button class="btn" type="submit">Send for approval</button></form></div>
+{% endblock %}

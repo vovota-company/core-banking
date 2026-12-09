@@ -17,6 +17,7 @@ class BankAccount(TimeStampedModel):
         CURRENT = "current", "Current"
 
     class Currency(models.TextChoices):
+        BIF = "BIF", "Burundian Franc"
         USD = "USD", "US Dollar"
         EUR = "EUR", "Euro"
         GBP = "GBP", "British Pound"

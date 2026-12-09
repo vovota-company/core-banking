@@ -53,6 +53,7 @@ LOCAL_APPS = [
     "core_apps.payments",
     "core_apps.vault",
     "core_apps.lending",
+    "core_apps.treasury",
 ]
 INSTALLED_APPS = DJANGO_APPS + THIRD_PARTY_APPS + LOCAL_APPS
 
@@ -244,3 +245,11 @@ MFA_MAX_FAILURES = 5
 LOAN_MAX_DTI = int(os.environ.get("LOAN_MAX_DTI", "40"))                 # % of monthly income for all repayments
 LOAN_LARGE_AMOUNT = os.environ.get("LOAN_LARGE_AMOUNT", "50000")         # from this amount CEO / CFO approve
 LOAN_WRITE_OFF_MIN_DPD = int(os.environ.get("LOAN_WRITE_OFF_MIN_DPD", "180"))
+
+# FX and treasury. Rates are base-currency units per 1 unit of the currency.
+BANK_BASE_CURRENCY = os.environ.get("BANK_BASE_CURRENCY", "BIF")
+FX_APPROVAL_LIMIT = os.environ.get("FX_APPROVAL_LIMIT", "30000000")   # base equivalent; staff exchanges from here need approval
+MOBILE_FX_LIMIT = os.environ.get("MOBILE_FX_LIMIT", "10000000")       # base equivalent per mobile exchange
+FX_RATE_MAX_MOVE = os.environ.get("FX_RATE_MAX_MOVE", "5")             # % move allowed without approval
+FX_POSITION_LIMITS = {k.strip().upper(): Decimal(v) for k, v in (
+    p.split(":") for p in os.environ.get("FX_POSITION_LIMITS", "USD:500000,EUR:300000").split(",") if ":" in p)}

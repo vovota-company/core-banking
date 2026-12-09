@@ -23,6 +23,8 @@ class Transaction(TimeStampedModel):
         LOAN_REPAYMENT = "loan_repay", "Loan repayment"
         FEE = "fee", "Bank charge"
         INTEREST = "interest", "Interest paid to you"
+        FX_OUT = "fx_out", "Currency exchange (sold)"
+        FX_IN = "fx_in", "Currency exchange (bought)"
 
     class Status(models.TextChoices):
         COMPLETED = "completed", "Completed"
@@ -65,8 +67,8 @@ class Transaction(TimeStampedModel):
             models.CheckConstraint(condition=Q(amount__gt=0), name="transaction_amount_positive"),
         ]
 
-    CREDIT_TYPES = ("deposit", "payment_in", "loan_disb", "interest")   # money into `account`
-    DEBIT_TYPES = ("withdrawal", "payment_out", "loan_repay", "fee")     # money out of `account`
+    CREDIT_TYPES = ("deposit", "payment_in", "loan_disb", "interest", "fx_in")   # money into `account`
+    DEBIT_TYPES = ("withdrawal", "payment_out", "loan_repay", "fee", "fx_out")   # money out of `account`
 
     def __str__(self) -> str:
         return f"{self.reference} {self.transaction_type} {self.amount} {self.currency}"

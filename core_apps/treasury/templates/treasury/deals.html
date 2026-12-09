@@ -1,0 +1,8 @@
+{% extends "portal/base.html" %}{% load portal_tags %}
+{% block title %}FX deals{% endblock %}
+{% block content %}
+<h1>FX deals</h1>
+<div class="card"><table><tr><th>Reference</th><th>When</th><th>Kind</th><th class="num">Bank receives</th><th class="num">Bank pays</th><th class="num">Margin ({{ base }})</th><th>Customer / counterparty</th><th>Status</th></tr>
+{% for d in page %}<tr><td>{{ d.reference }}</td><td>{{ d.created_at|date:"Y-m-d H:i" }}</td><td>{{ d.get_kind_display }}{% if d.channel %} ({{ d.channel }}){% endif %}</td><td class="num">{{ d.sell_amount|floatformat:2 }} {{ d.sell_currency }}</td><td class="num">{{ d.buy_amount|floatformat:2 }} {{ d.buy_currency }}</td><td class="num">{{ d.margin|floatformat:2 }}</td><td>{% if d.from_account %}{{ d.from_account.customer.full_name }}{% else %}{{ d.counterparty_bic }}{% endif %}</td><td><span class="pill {{ d.status }}">{{ d.get_status_display }}</span></td></tr>
+{% empty %}<tr><td colspan="8" class="empty">No deals.</td></tr>{% endfor %}</table></div>
+{% endblock %}

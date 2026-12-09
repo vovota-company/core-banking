@@ -51,6 +51,7 @@ class Journal(TimeStampedModel):
         FEE = "fee", "Bank charge"
         INTEREST = "interest", "Interest"
         LOAN = "loan", "Loan accounting (accrual, write-off)"
+        FX = "fx", "Foreign exchange"
         MANUAL = "manual", "Manual journal"
         REVERSAL = "reversal", "Reversal"
 
