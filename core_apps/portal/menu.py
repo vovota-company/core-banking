@@ -5,7 +5,8 @@ from django.urls import reverse
 from .rbac import has_any
 
 APPROVER_PERMS = ("teller.approve", "accounts.approve", "gl.journal_approve", "payments.approve", "vault.approve",
-                  "lending.approve", "lending.approve_large", "lending.disburse", "fx.approve", "treasury.approve")
+                  "lending.approve", "lending.approve_large", "lending.disburse", "fx.approve", "treasury.approve",
+                  "regreport.approve", "aml.decide")
 
 # (section, label, url name, icon, any-of permissions)  - empty perms = every staff member
 MENU = [
@@ -52,6 +53,8 @@ MENU = [
     ("Finance", "Journals", "ledger:journals", "file-text", ("gl.view",)),
     ("Finance", "New manual journal", "ledger:journal_new", "plus", ("gl.journal_create",)),
     ("Finance", "Trial balance", "ledger:trial_balance", "scale", ("gl.view",)),
+    ("Finance", "Regulatory reporting", "regreport:index", "file-text",
+     ("regreport.view", "regreport.prepare", "regreport.prepare_fiu", "regreport.approve")),
     ("Oversight", "Audit trail", "portal:audit", "eye", ("audit.view",)),
     ("Oversight", "Access matrix", "portal:matrix", "lock", ("security.matrix",)),
     ("Oversight", "Staff users", "portal:users", "key", ("users.manage",)),

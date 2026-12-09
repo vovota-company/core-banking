@@ -31,7 +31,7 @@ python manage.py runserver
 * Real installation: skip `seed_demo`; create the Django superuser with `python manage.py createsuperuser`
   (asks for email, names and password; nothing is stored in git); create the first administrator with
   `python manage.py create_staff you@bank.bi --role system_admin --branch HO`, then add staff from **Administration → Staff users**.
-* Tests: `python manage.py test core_apps` (220 tests).
+* Tests: `python manage.py test core_apps` (231 tests).
 
 ## How security works
 
@@ -244,6 +244,26 @@ The mandate takes effect when a Branch Manager / Head of Operations approves it 
 
 Accounts without a mandate work as before (the holder's own signature).
 
+## Regulatory reporting
+
+Staff portal → **Finance → Regulatory reporting** (`core_apps/regreport`). Returns are generated from the books for a
+closed period, in the base currency (foreign amounts at the mid rate in force, listed on the return):
+
+| Return | Content | Prepared by → approved by |
+|---|---|---|
+| Statement of financial position | GL assets, liabilities, equity and result to date | Finance Officer → CFO |
+| Income statement | Income and expenses of the period | Finance Officer → CFO |
+| Prudential ratios | Core capital, risk-weighted assets, capital adequacy, liquidity, large exposures, open FX positions, each flagged OK / BREACH | Finance Officer → CFO |
+| Loan classification | Loans by class, NPL ratio, required provisions, write-offs | Finance Officer → CFO |
+| Deposits | By product and currency, by customer type, top 20 depositors | Finance Officer → CFO |
+| Large cash transactions (FIU) | Counter cash at or above `REG_CASH_REPORT_THRESHOLD`, with the ID shown | Compliance Officer / MLRO → MLRO |
+| Suspicious transaction reports (FIU) | Alerts the MLRO decided to report | Compliance Officer / MLRO → MLRO |
+
+A return waiting for approval or approved is frozen; download it as CSV or XML, file it with the regulator, then
+**Mark as submitted** with the acknowledgement. Rejections keep the reason. Limits, risk weights and provision rates are
+`REG_*` settings with placeholder defaults: **set them to the central bank's current rules** before relying on them, and
+map the CSV / XML to the regulator's own templates if it requires a specific layout.
+
 ## FRS coverage (Marov Bank Functional Requirements Specification)
 
 | FRS area | Status |
@@ -260,11 +280,11 @@ Accounts without a mandate work as before (the holder's own signature).
 | FX and treasury | Built – rate sheet with approval of large moves, customer exchange (counter and mobile), interbank deals, positions, limits, revaluation |
 | End of day | Built – blocking checks, loan collection and arrears, deposit interest accrual and payment with tax, FX revaluation, trial balance snapshot, nightly command |
 | Corporate accounts and mandates | Built – company customers, versioned mandates with signatory groups and amount bands, approval, enforced at counter, SWIFT and mobile |
+| Regulatory reporting | Built – financial statements, prudential ratios, loan classification, deposits, FIU cash and STR returns, maker/checker, CSV/XML export, submission tracking. Regulator-specific templates to map |
 | Mobile banking | Built – banker-linked accounts, full history incl. teller operations, transfers, cards. No cash in or out |
 
 **Not built** (outside this delivery): local clearing (ACH / RTGS), a live SWIFT connection, money-market and securities treasury,
-risk register, regulatory reporting
-packs. Treat this as a secure base to extend, not a complete bank.
+risk register. Treat this as a secure base to extend, not a complete bank.
 
 ## Layout
 
