@@ -31,7 +31,7 @@ python manage.py runserver
 * Real installation: skip `seed_demo`; create the Django superuser with `python manage.py createsuperuser`
   (asks for email, names and password; nothing is stored in git); create the first administrator with
   `python manage.py create_staff you@bank.bi --role system_admin --branch HO`, then add staff from **Administration → Staff users**.
-* Tests: `python manage.py test core_apps` (180 tests).
+* Tests: `python manage.py test core_apps` (186 tests).
 
 ## How security works
 
@@ -156,6 +156,21 @@ Set in `.envs/.env.local` before real use: `BANK_BIC` (placeholder `MAROBIBI`), 
 `SWIFT_FILE_FORMAT` (`requestpayload`, or `document` if your interface adds the header), `SWIFT_CUTOFF_USD`/`_EUR`,
 `BANK_HOLIDAYS`, `HIGH_RISK_COUNTRIES`, `TIME_ZONE` (default Africa/Bujumbura).
 
+## Branch vault
+
+Staff portal → **Branch & teller → Vault** (`core_apps/vault`). The vault's cash is GL **1011**, tills are **1010**.
+
+| Step | Who | Ledger |
+|---|---|---|
+| Record cash coming in (central bank, cash centre, other branch) or leaving | Head Teller (vault custodian, `vault.operate`) prepares, Branch Manager / Head of Operations approves (`vault.approve`) | Dr 1011 / Cr chosen GL, or the reverse |
+| Issue cash to a teller's open till | Head Teller hands it over, the teller confirms receipt on **My till** | Dr 1010 / Cr 1011 |
+| Return cash from a till | Teller returns it from **My till**, the Head Teller confirms | Dr 1011 / Cr 1010 |
+| Count the vault | Head Teller counts, a second person verifies; a difference is audited and booked by manual journal | – |
+
+The vault can never go below zero, a teller cannot return more than their till holds, notes can be listed (e.g.
+`100x20, 50x10`) and must add up, and every step is audited. The till's expected cash includes cash from and to the
+vault. Demo login: `head.teller@marov.test`.
+
 ## FRS coverage (Marov Bank Functional Requirements Specification)
 
 | FRS area | Status |
@@ -164,7 +179,7 @@ Set in `.envs/.env.local` before real use: `BANK_BIC` (placeholder `MAROBIBI`), 
 | Maker / checker approvals (15) | Built – generic engine with thresholds, branch scope, no self-approval |
 | Customer onboarding & KYC (4) | Built – customer record (CIF), mandatory ID/passport and signature pictures, duplicate detection, analyst review, risk/PEP/EDD, compliance approval, review dates |
 | Sanctions / AML monitoring (5) | Partly – alerts from suspicious-activity rules, investigation, escalation, MLRO decision. Screening result is entered manually; no external list feed |
-| Teller, tills, vault (8) | Built for tills and cash operations (open/close, counted vs expected, variance). Vault and inter-till transfers not built |
+| Teller, tills, vault (8) | Built – tills (open/close, counted vs expected, variance) and branch vault: cash issued to and returned from tills, cash in/out with approval, dual-control counts, GL 1010 tills / 1011 vault |
 | General ledger (12) | Built – chart of accounts, journals, manual journal with approval, reversal, trial balance |
 | Audit (17) | Built – hash chain, verify, export |
 | Payments / ISO 20022 | Built – pacs.008, pacs.009 (core and COV), pacs.002, pacs.004, camt.056/029, camt.052/053/054/057, nostro reconciliation and vostro statements, sanctions screening, cut-offs. No live SWIFT link (outbox files), no local clearing (ACH/RTGS) |
@@ -172,7 +187,7 @@ Set in `.envs/.env.local` before real use: `BANK_BIC` (placeholder `MAROBIBI`), 
 
 **Not built** (outside this delivery): local clearing (ACH / RTGS), a live SWIFT connection, lending and credit workflows, treasury and FX,
 bank reconciliation and EOD batch, corporate accounts and mandates, risk register, regulatory reporting
-packs, vault management. Treat this as a secure base to extend, not a complete bank.
+packs. Treat this as a secure base to extend, not a complete bank.
 
 ## Layout
 

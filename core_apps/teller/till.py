@@ -27,5 +27,12 @@ def cash_position(session: TillSession) -> dict:
         key = "deposits" if row["transaction_type"] == Transaction.Type.DEPOSIT else "withdrawals"
         slot[key] += row["total"]
     for slot in out.values():
-        slot["expected"] = slot["opening"] + slot["deposits"] - slot["withdrawals"]
+        slot["from_vault"] = slot["to_vault"] = ZERO
+    for m in session.vault_movements.filter(status="completed"):
+        slot = out.setdefault(m.currency, {"opening": ZERO, "deposits": ZERO, "withdrawals": ZERO,
+                                           "from_vault": ZERO, "to_vault": ZERO})
+        slot["from_vault" if m.kind == "issue" else "to_vault"] += m.amount
+    for slot in out.values():
+        slot["expected"] = (slot["opening"] + slot["from_vault"] + slot["deposits"] - slot["withdrawals"]
+                            - slot["to_vault"])
     return out

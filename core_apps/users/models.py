@@ -31,6 +31,7 @@ class User(AbstractBaseUser, PermissionsMixin, TimeStampedModel):
     class Role(models.TextChoices):
         CUSTOMER = "customer", "Customer (mobile banking)"
         TELLER = "teller", "Teller"
+        HEAD_TELLER = "head_teller", "Head Teller (vault custodian)"
         CUSTOMER_SERVICE = "customer_service", "Customer Service Officer"
         KYC_ANALYST = "kyc_analyst", "KYC Analyst"
         COMPLIANCE_OFFICER = "compliance_officer", "Compliance Officer"

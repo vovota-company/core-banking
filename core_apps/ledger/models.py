@@ -45,6 +45,7 @@ class Journal(TimeStampedModel):
         TRANSFER = "transfer", "Customer transfer"
         PAYMENT_OUT = "payment_out", "Outgoing SWIFT payment"
         PAYMENT_IN = "payment_in", "Incoming SWIFT payment"
+        VAULT = "vault", "Vault cash movement"
         MANUAL = "manual", "Manual journal"
         REVERSAL = "reversal", "Reversal"
 

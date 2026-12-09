@@ -1,0 +1,33 @@
+{% extends "portal/base.html" %}{% load portal_tags %}
+{% block title %}Vault{% endblock %}
+{% block content %}
+{% if vault %}
+<h1>{{ vault }}</h1>
+<p class="sub">Cash in the branch vault (GL 1011). Every movement needs a second person: the teller confirms cash received from the vault, the custodian confirms cash returned, a manager approves cash coming in or going out, and a second person verifies each count.</p>
+{% if branches %}<form method="get" style="margin-bottom:12px"><select name="branch" onchange="this.form.submit()">{% for b in branches %}<option value="{{ b.code }}" {% if b.pk == vault.branch_id %}selected{% endif %}>{{ b.code }} {{ b.name }}</option>{% endfor %}</select></form>{% endif %}
+<div class="card"><h2>Balance</h2><table><tr><th>Currency</th><th class="num">In the vault</th></tr>
+{% for cur, amt in balances.items %}<tr><td>{{ cur }}</td><td class="num"><b>{{ amt|floatformat:2 }}</b></td></tr>{% empty %}<tr><td colspan="2" class="empty">The vault is empty. Record the cash it holds with "Cash coming into the vault".</td></tr>{% endfor %}</table></div>
+
+<div class="card"><h2>Waiting</h2><table><tr><th>Reference</th><th>What</th><th>Teller / from-to</th><th class="num">Amount</th><th>Status</th><th></th></tr>
+{% for m in pending %}<tr><td>{{ m.reference }}</td><td>{{ m.get_kind_display }}</td><td>{{ m.teller.email|default:m.counterparty }}</td><td class="num">{{ m.amount|floatformat:2 }} {{ m.currency }}</td><td>{{ m.get_status_display }}{% if m.approval_reference %} ({{ m.approval_reference }}){% endif %}</td>
+<td>{% if operate and m.kind == "return" and m.requested_by_id != request.user.pk %}<form method="post" action="{% url 'vault:confirm' reference=m.reference %}" data-once>{% csrf_token %}<button class="btn sm" name="decision" value="accept">Cash received</button> <button class="btn secondary sm" name="decision" value="reject">Refuse</button></form>{% endif %}</td></tr>
+{% empty %}<tr><td colspan="6" class="empty">Nothing waiting.</td></tr>{% endfor %}</table></div>
+
+{% if operate %}
+<div class="grid" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(340px,1fr));gap:16px">
+<div class="card"><h2>Issue cash to a till</h2><form method="post" data-once>{% csrf_token %}<input type="hidden" name="action" value="issue"><input type="hidden" name="branch" value="{{ vault.branch.code }}">{% with form=issue_form %}{% include "portal/_form_fields.html" %}{% endwith %}<button class="btn" type="submit">{% icon "arrow-up" 16 %} Hand over</button></form></div>
+<div class="card"><h2>Cash in / out of the vault</h2><form method="post" data-once>{% csrf_token %}<input type="hidden" name="action" value="external"><input type="hidden" name="branch" value="{{ vault.branch.code }}">{% with form=ext_form %}{% include "portal/_form_fields.html" %}{% endwith %}<button class="btn" type="submit">{% icon "check" 16 %} Send for approval</button></form></div>
+<div class="card"><h2>Count the vault</h2><form method="post" data-once>{% csrf_token %}<input type="hidden" name="action" value="count"><input type="hidden" name="branch" value="{{ vault.branch.code }}">{% with form=count_form %}{% include "portal/_form_fields.html" %}{% endwith %}<button class="btn" type="submit">{% icon "file-text" 16 %} Record count</button></form></div>
+</div>
+{% endif %}
+
+<div class="card"><h2>Counts</h2><table><tr><th>Reference</th><th>When</th><th>Counted by</th><th>Counted</th><th>Difference</th><th>Status</th><th></th></tr>
+{% for c in counts %}<tr><td>{{ c.reference }}</td><td>{{ c.created_at|date:"Y-m-d H:i" }}</td><td>{{ c.counted_by.email }}</td><td>{{ c.counted }}</td><td>{% if c.has_variance %}<span class="pill rejected">{{ c.variance }}</span>{% else %}none{% endif %}</td><td>{{ c.get_status_display }}{% if c.verified_by %} by {{ c.verified_by.email }}{% endif %}</td>
+<td>{% if c.status == "pending" and c.counted_by_id != request.user.pk and can_verify %}<form method="post" action="{% url 'vault:verify_count' reference=c.reference %}" data-once>{% csrf_token %}<button class="btn sm" name="decision" value="agree">I counted the same</button> <button class="btn secondary sm" name="decision" value="disagree">I disagree</button></form>{% endif %}</td></tr>
+{% empty %}<tr><td colspan="7" class="empty">No counts yet.</td></tr>{% endfor %}</table></div>
+
+<div class="card"><h2>Recent movements</h2><table><tr><th>Reference</th><th>When</th><th>What</th><th>Teller / from-to</th><th class="num">Amount</th><th>Status</th><th>Journal</th></tr>
+{% for m in recent %}<tr><td>{{ m.reference }}</td><td>{{ m.created_at|date:"Y-m-d H:i" }}</td><td>{{ m.get_kind_display }}</td><td>{{ m.teller.email|default:m.counterparty }}</td><td class="num">{% if m.inflow %}+{% else %}−{% endif %}{{ m.amount|floatformat:2 }} {{ m.currency }}</td><td>{{ m.get_status_display }}</td><td>{{ m.journal_reference }}</td></tr>
+{% empty %}<tr><td colspan="7" class="empty">No movements yet.</td></tr>{% endfor %}</table></div>
+{% endif %}
+{% endblock %}

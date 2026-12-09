@@ -16,7 +16,7 @@ from core_apps.transactions.models import Transaction
 from core_apps.users.models import Branch, User
 
 DEMO_PASSWORD = "Demo!Passw0rd#2026"
-ROLES = ["teller", "customer_service", "kyc_analyst", "compliance_officer", "mlro", "branch_manager",
+ROLES = ["teller", "head_teller", "customer_service", "kyc_analyst", "compliance_officer", "mlro", "branch_manager",
          "head_operations", "payments_officer", "treasury_dealer", "credit_officer", "finance_officer", "cfo",
          "risk_officer", "internal_auditor", "ceo", "system_admin", "security_admin"]
 
