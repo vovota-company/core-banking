@@ -1,5 +1,7 @@
 """Mobile banking: today's rates, a quote, and an exchange between the customer's own accounts."""
 
+from decimal import Decimal
+
 from rest_framework import serializers, status
 from rest_framework.response import Response
 from rest_framework.views import APIView
@@ -15,7 +17,7 @@ from . import services
 class ExchangeSerializer(serializers.Serializer):
     from_account = serializers.CharField(max_length=10)
     to_account = serializers.CharField(max_length=10)
-    amount = serializers.DecimalField(max_digits=18, decimal_places=2, min_value=0.01)
+    amount = serializers.DecimalField(max_digits=18, decimal_places=2, min_value=Decimal("0.01"))
     expected_amount = serializers.DecimalField(max_digits=18, decimal_places=2, required=False,
                                                help_text="The amount from your quote; refused if the rate changed")
 
