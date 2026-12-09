@@ -1,0 +1,33 @@
+{% extends "portal/base.html" %}{% load portal_tags %}
+{% block title %}Loan {{ loan.reference }}{% endblock %}
+{% block content %}
+<h1>Loan {{ loan.reference }} <span class="pill {{ loan.status }}">{{ loan.get_status_display }}</span></h1>
+<p class="sub">{{ loan.customer.full_name }} ({{ loan.customer.cif_number }}) · account {{ loan.account.account_number }} · {{ loan.product }}</p>
+<div class="card"><table>
+<tr><th>Amount</th><td>{{ loan.principal|floatformat:2 }} {{ loan.currency }} over {{ loan.term_months }} months at {{ loan.annual_rate }}% ({{ loan.get_method_display }})</td></tr>
+<tr><th>Instalment</th><td>{{ loan.instalment|floatformat:2 }} · fee {{ loan.fee_amount|floatformat:2 }}</td></tr>
+<tr><th>Affordability</th><td>Income {{ loan.monthly_income|floatformat:2 }}, other debts {{ loan.monthly_obligations|floatformat:2 }}, repayments {{ loan.debt_to_income }}% of income{% if loan.dti_justification %} – {{ loan.dti_justification }}{% endif %}</td></tr>
+<tr><th>Purpose</th><td>{{ loan.purpose }}</td></tr>
+<tr><th>Collateral / guarantor</th><td>{{ loan.collateral|default:"—" }} / {{ loan.guarantor|default:"—" }}</td></tr>
+<tr><th>Officer</th><td>{{ loan.officer.email }}{% if loan.approved_by %} · approved by {{ loan.approved_by.email }} {{ loan.approved_at|date:"Y-m-d" }}{% endif %}{% if loan.approval_reference %} · request {{ loan.approval_reference }}{% endif %}</td></tr>
+{% if loan.disbursed_at %}<tr><th>Disbursed</th><td>{{ loan.disbursed_at|date:"Y-m-d" }} ({{ loan.disbursement_txn }}) · conditions: {{ loan.disbursement_conditions }}</td></tr>{% endif %}
+<tr><th>Outstanding principal</th><td><b>{{ loan.outstanding_principal|floatformat:2 }}</b>{% if due_now %} · due now {{ due_now|floatformat:2 }}{% endif %} · {{ loan.days_past_due }} days past due · {{ loan.get_classification_display }}</td></tr>
+{% if loan.written_off_amount %}<tr><th>Written off</th><td>{{ loan.written_off_amount|floatformat:2 }}</td></tr>{% endif %}
+</table></div>
+
+{% if can %}
+{% if loan.status == "approved" %}<div class="card" style="max-width:760px"><h2>Request disbursement</h2><form method="post" action="{% url 'lending:disburse' reference=loan.reference %}" data-once>{% csrf_token %}{% with form=conditions_form %}{% include "portal/_form_fields.html" %}{% endwith %}<button class="btn" type="submit">Send for disbursement approval</button></form></div>{% endif %}
+{% if loan.status == "active" %}
+<div class="grid" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:16px">
+<div class="card"><h2>Collect what is due</h2><p class="muted">Takes the amount due from account {{ loan.account.account_number }}, as far as the balance allows.</p><form method="post" action="{% url 'lending:collect' reference=loan.reference %}" data-once>{% csrf_token %}<button class="btn" type="submit">Collect now</button></form></div>
+<div class="card"><h2>Early repayment</h2><form method="post" action="{% url 'lending:prepay' reference=loan.reference %}" data-once>{% csrf_token %}{% with form=prepay_form %}{% include "portal/_form_fields.html" %}{% endwith %}<button class="btn secondary" type="submit">Repay early</button></form></div>
+<div class="card"><h2>Write off</h2><form method="post" action="{% url 'lending:write_off' reference=loan.reference %}" data-once>{% csrf_token %}{% with form=write_off_form %}{% include "portal/_form_fields.html" %}{% endwith %}<button class="btn danger" type="submit">Request write-off</button></form></div>
+</div>{% endif %}
+{% endif %}
+
+{% if instalments %}<div class="card"><h2>Schedule</h2><table><tr><th>#</th><th>Due</th><th class="num">Principal</th><th class="num">Interest</th><th class="num">Penalty</th><th class="num">Paid</th><th class="num">Unpaid</th><th></th></tr>
+{% for i in instalments %}<tr><td>{{ i.number }}</td><td>{{ i.due_date }}</td><td class="num">{{ i.principal_due|floatformat:2 }}</td><td class="num">{{ i.interest_due|floatformat:2 }}</td><td class="num">{{ i.penalty_due|floatformat:2 }}</td><td class="num">{{ i.principal_paid|add:i.interest_paid|add:i.penalty_paid|floatformat:2 }}</td><td class="num">{{ i.unpaid|floatformat:2 }}</td><td>{% if i.is_paid %}<span class="pill completed">Paid {{ i.paid_at|date:"Y-m-d" }}</span>{% endif %}</td></tr>{% endfor %}</table></div>{% endif %}
+
+{% if repayments %}<div class="card"><h2>Repayments</h2><table><tr><th>When</th><th>Kind</th><th class="num">Amount</th><th class="num">Principal</th><th class="num">Interest</th><th class="num">Penalty</th><th>Transaction</th></tr>
+{% for r in repayments %}<tr><td>{{ r.created_at|date:"Y-m-d H:i" }}</td><td>{{ r.get_kind_display }}</td><td class="num">{{ r.amount|floatformat:2 }}</td><td class="num">{{ r.principal|floatformat:2 }}</td><td class="num">{{ r.interest|floatformat:2 }}</td><td class="num">{{ r.penalty|floatformat:2 }}</td><td>{{ r.transaction_reference }}</td></tr>{% endfor %}</table></div>{% endif %}
+{% endblock %}

@@ -46,6 +46,11 @@ class Journal(TimeStampedModel):
         PAYMENT_OUT = "payment_out", "Outgoing SWIFT payment"
         PAYMENT_IN = "payment_in", "Incoming SWIFT payment"
         VAULT = "vault", "Vault cash movement"
+        LOAN_DISBURSEMENT = "loan_disb", "Loan disbursement"
+        LOAN_REPAYMENT = "loan_repay", "Loan repayment"
+        FEE = "fee", "Bank charge"
+        INTEREST = "interest", "Interest"
+        LOAN = "loan", "Loan accounting (accrual, write-off)"
         MANUAL = "manual", "Manual journal"
         REVERSAL = "reversal", "Reversal"
 

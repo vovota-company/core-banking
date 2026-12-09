@@ -52,6 +52,7 @@ LOCAL_APPS = [
     "core_apps.ledger",
     "core_apps.payments",
     "core_apps.vault",
+    "core_apps.lending",
 ]
 INSTALLED_APPS = DJANGO_APPS + THIRD_PARTY_APPS + LOCAL_APPS
 
@@ -238,3 +239,8 @@ LOGGING = {
 STAFF_MFA_REQUIRED = env_bool("STAFF_MFA_REQUIRED", True)
 MFA_ENCRYPTION_KEY = os.environ.get("MFA_ENCRYPTION_KEY", "")  # defaults to a key derived from SECRET_KEY
 MFA_MAX_FAILURES = 5
+
+# Lending policy
+LOAN_MAX_DTI = int(os.environ.get("LOAN_MAX_DTI", "40"))                 # % of monthly income for all repayments
+LOAN_LARGE_AMOUNT = os.environ.get("LOAN_LARGE_AMOUNT", "50000")         # from this amount CEO / CFO approve
+LOAN_WRITE_OFF_MIN_DPD = int(os.environ.get("LOAN_WRITE_OFF_MIN_DPD", "180"))

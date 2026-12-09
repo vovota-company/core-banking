@@ -41,6 +41,7 @@ class User(AbstractBaseUser, PermissionsMixin, TimeStampedModel):
         PAYMENTS_OFFICER = "payments_officer", "Payments Officer"
         TREASURY_DEALER = "treasury_dealer", "Treasury Dealer"
         CREDIT_OFFICER = "credit_officer", "Credit Officer"
+        CREDIT_MANAGER = "credit_manager", "Credit Manager"
         FINANCE_OFFICER = "finance_officer", "Finance Officer"
         CFO = "cfo", "Chief Financial Officer"
         RISK_OFFICER = "risk_officer", "Risk Officer"

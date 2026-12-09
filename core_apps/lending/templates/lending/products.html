@@ -1,0 +1,9 @@
+{% extends "portal/base.html" %}{% load portal_tags %}
+{% block title %}Loan products{% endblock %}
+{% block content %}
+<h1>Loan products</h1>
+<div class="card"><table><tr><th>Code</th><th>Name</th><th>Currency</th><th class="num">Rate</th><th>Method</th><th class="num">Amount</th><th class="num">Term</th><th class="num">Fee</th><th class="num">Penalty</th><th>Active</th><th></th></tr>
+{% for p in items %}<tr><td>{{ p.code }}</td><td>{{ p.name }}</td><td>{{ p.currency }}</td><td class="num">{{ p.annual_rate }}%</td><td>{{ p.get_method_display }}</td><td class="num">{{ p.min_amount|floatformat:0 }}–{{ p.max_amount|floatformat:0 }}</td><td class="num">{{ p.min_term }}–{{ p.max_term }} m</td><td class="num">{{ p.fee_percent }}%</td><td class="num">{{ p.penalty_rate }}%</td><td>{{ p.is_active|yesno:"yes,no" }}</td><td>{% if form %}<a class="btn secondary sm" href="?edit={{ p.pk }}">Edit</a>{% endif %}</td></tr>
+{% empty %}<tr><td colspan="11" class="empty">No products yet.</td></tr>{% endfor %}</table></div>
+{% if form %}<div class="card" style="max-width:760px"><h2>{% if edit %}Edit {{ edit.code }}{% else %}New product{% endif %}</h2><form method="post" data-once>{% csrf_token %}{% include "portal/_form_fields.html" %}<button class="btn" type="submit">Save</button></form></div>{% endif %}
+{% endblock %}
