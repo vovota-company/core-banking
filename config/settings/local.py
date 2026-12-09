@@ -11,9 +11,15 @@ from .base import env_bool, env_list
 
 DEBUG = env_bool("DEBUG", True)
 # The server's own addresses are always allowed; ALLOWED_HOSTS in .env.local adds more (e.g. a domain name).
-_DEFAULT_HOSTS = ["localhost", "127.0.0.1", "[::1]", "testserver", "196.2.8.132"]
+_DEFAULT_HOSTS = ["localhost", "127.0.0.1", "[::1]", "testserver", "196.2.8.132", "core.marovgroup.com"]
 ALLOWED_HOSTS = list(dict.fromkeys(_DEFAULT_HOSTS + env_list("ALLOWED_HOSTS", "")))
-CSRF_TRUSTED_ORIGINS = env_list("CSRF_TRUSTED_ORIGINS", "")
+_DEFAULT_CSRF_ORIGINS = [
+    "https://core.marovgroup.com",
+    "http://core.marovgroup.com",
+    "https://196.2.8.132",
+    "http://196.2.8.132",
+]
+CSRF_TRUSTED_ORIGINS = list(dict.fromkeys(_DEFAULT_CSRF_ORIGINS + env_list("CSRF_TRUSTED_ORIGINS", "")))
 SESSION_COOKIE_SECURE = env_bool("SESSION_COOKIE_SECURE", not DEBUG)
 CSRF_COOKIE_SECURE = env_bool("CSRF_COOKIE_SECURE", not DEBUG)
 SECURE_SSL_REDIRECT = env_bool("SECURE_SSL_REDIRECT", False)
