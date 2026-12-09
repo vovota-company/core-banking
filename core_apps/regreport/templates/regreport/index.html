@@ -1,0 +1,10 @@
+{% extends "portal/base.html" %}{% load portal_tags %}
+{% block title %}Regulatory reporting{% endblock %}
+{% block content %}
+<h1>Regulatory reporting</h1>
+<p class="sub">Returns are built from the general ledger and the loan, deposit, cash and AML records. The preparer generates and checks a return, a second person approves it (CFO for financial returns, MLRO for FIU returns), then it is frozen, downloaded as CSV or XML and marked as submitted with the regulator's acknowledgement.</p>
+{% if can_prepare %}<div class="card" style="max-width:640px"><h2>Generate a return</h2><form method="post" data-once>{% csrf_token %}{% include "portal/_form_fields.html" %}<button class="btn" type="submit">{% icon "file-text" 16 %} Generate</button></form></div>{% endif %}
+<div class="card"><h2>Returns</h2><table><tr><th>Reference</th><th>Return</th><th>Period</th><th>Status</th><th>Prepared</th><th>Approved</th><th>Submitted</th></tr>
+{% for r in reports %}<tr><td class="mono"><a href="{% url 'regreport:detail' reference=r.reference %}">{{ r.reference }}</a></td><td>{{ r.get_kind_display }}</td><td>{{ r.period_start }} → {{ r.period_end }}</td><td><span class="pill {{ r.status }}">{{ r.get_status_display }}</span></td><td>{{ r.prepared_by.email }}</td><td>{{ r.approved_by.email|default:"—" }}</td><td>{{ r.submission_reference|default:"—" }}</td></tr>
+{% empty %}<tr><td colspan="7" class="empty">No returns yet.</td></tr>{% endfor %}</table></div>
+{% endblock %}

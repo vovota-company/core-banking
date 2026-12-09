@@ -56,6 +56,7 @@ LOCAL_APPS = [
     "core_apps.treasury",
     "core_apps.eod",
     "core_apps.mandates",
+    "core_apps.regreport",
 ]
 INSTALLED_APPS = DJANGO_APPS + THIRD_PARTY_APPS + LOCAL_APPS
 
@@ -259,3 +260,19 @@ FX_POSITION_LIMITS = {k.strip().upper(): Decimal(v) for k, v in (
 # End of day: yearly deposit interest by account type and currency, and withholding tax on it.
 DEPOSIT_INTEREST_RATES = os.environ.get("DEPOSIT_INTEREST_RATES", "savings:BIF:4,savings:USD:1.5,savings:EUR:0.5")
 DEPOSIT_INTEREST_WHT_PERCENT = os.environ.get("DEPOSIT_INTEREST_WHT_PERCENT", "0")
+
+# Regulatory reporting. Defaults are placeholders: set them to the central bank's and the FIU's current rules.
+def _num_map(raw):
+    return {k.strip(): Decimal(v) for k, v in (p.split(":") for p in raw.split(",") if ":" in p)}
+
+
+REG_PROVISION_RATES = _num_map(os.environ.get(
+    "REG_PROVISION_RATES", "standard:1,watch:5,substandard:20,doubtful:50,loss:100"))   # % of outstanding by class
+REG_RISK_WEIGHTS = _num_map(os.environ.get(                                            # % by GL asset; others 100
+    "REG_RISK_WEIGHTS", "1010:0,1011:0,1020:20,1030:20,1600:100,1601:0"))
+REG_MIN_CAR_PERCENT = Decimal(os.environ.get("REG_MIN_CAR_PERCENT", "12.5"))
+REG_MIN_LIQUIDITY_PERCENT = Decimal(os.environ.get("REG_MIN_LIQUIDITY_PERCENT", "20"))
+REG_LARGE_EXPOSURE_PERCENT = Decimal(os.environ.get("REG_LARGE_EXPOSURE_PERCENT", "10"))
+REG_SINGLE_BORROWER_LIMIT_PERCENT = Decimal(os.environ.get("REG_SINGLE_BORROWER_LIMIT_PERCENT", "25"))
+REG_FX_OPEN_POSITION_LIMIT_PERCENT = Decimal(os.environ.get("REG_FX_OPEN_POSITION_LIMIT_PERCENT", "20"))
+REG_CASH_REPORT_THRESHOLD = Decimal(os.environ.get("REG_CASH_REPORT_THRESHOLD", "10000000"))  # base currency

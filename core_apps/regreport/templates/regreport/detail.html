@@ -1,0 +1,26 @@
+{% extends "portal/base.html" %}{% load portal_tags %}
+{% block title %}{{ r.get_kind_display }}{% endblock %}
+{% block content %}
+<h1>{{ r.get_kind_display }}</h1>
+<p class="sub"><span class="mono">{{ r.reference }}</span> · {{ r.period_start }} → {{ r.period_end }} · amounts in {{ r.base_currency }} unless shown · <span class="pill {{ r.status }}">{{ r.get_status_display }}</span></p>
+{% for w in r.data.warnings %}<div class="alert error">{{ w }}</div>{% endfor %}
+{% if r.status == "rejected" %}<div class="alert error">Rejected: {{ r.rejection_reason }}</div>{% endif %}
+<div class="card"><dl class="kv">
+{% for item in r.data.summary %}<dt>{{ item.0 }}</dt><dd><b>{{ item.1 }}</b></dd>{% endfor %}
+<dt>Prepared</dt><dd>{{ r.prepared_by.email }} · {{ r.created_at|date:"Y-m-d H:i" }}</dd>
+{% if r.approved_by %}<dt>Approved</dt><dd>{{ r.approved_by.email }} · {{ r.approved_at|date:"Y-m-d H:i" }} ({{ r.approval_reference }})</dd>{% elif r.approval_reference %}<dt>Approval</dt><dd>{{ r.approval_reference }}</dd>{% endif %}
+{% if r.submitted_by %}<dt>Submitted</dt><dd>{{ r.submitted_by.email }} · {{ r.submitted_at|date:"Y-m-d H:i" }} · {{ r.submission_reference }}</dd>{% endif %}
+{% if r.data.rates %}<dt>Rates used (mid)</dt><dd>{% for c in r.data.rates %}{{ c.0 }} {{ c.1 }}{% if not forloop.last %} · {% endif %}{% endfor %}</dd>{% endif %}
+</dl>
+<p class="noprint"><a class="btn secondary sm" href="{% url 'regreport:download' reference=r.reference fmt='csv' %}">Download CSV</a> <a class="btn secondary sm" href="{% url 'regreport:download' reference=r.reference fmt='xml' %}">Download XML</a></p>
+{% if can_prepare %}<div class="row noprint" style="gap:8px;flex-wrap:wrap">
+{% if r.status == "draft" %}<form method="post" action="{% url 'regreport:action' reference=r.reference %}" data-once>{% csrf_token %}<button class="btn" name="action" value="submit_for_approval">{% icon "check" 16 %} Send for approval</button></form>{% endif %}
+{% if not r.frozen %}<form method="post" action="{% url 'regreport:action' reference=r.reference %}" data-once>{% csrf_token %}<button class="btn secondary" name="action" value="regenerate">Generate again with today's data</button></form>{% endif %}
+{% if r.status == "approved" %}<form method="post" action="{% url 'regreport:action' reference=r.reference %}" class="row" data-once>{% csrf_token %}<input type="hidden" name="action" value="submitted"><input type="text" name="acknowledgement" required maxlength="60" placeholder="Regulator's acknowledgement"><button class="btn" type="submit">Mark as submitted</button></form>{% endif %}
+</div>{% endif %}
+</div>
+{% for s in r.data.sections %}<div class="card"><h2>{{ s.heading }}</h2>{% if s.note %}<p class="sub">{{ s.note }}</p>{% endif %}
+<div style="overflow-x:auto"><table><tr>{% for c in s.columns %}<th>{{ c }}</th>{% endfor %}</tr>
+{% for row in s.rows %}<tr>{% for v in row %}<td{% if v == "BREACH" %} class="bad"{% endif %}>{% if v == "BREACH" %}<span class="pill rejected">BREACH</span>{% elif v == "OK" %}<span class="pill approved">OK</span>{% else %}{{ v }}{% endif %}</td>{% endfor %}</tr>
+{% empty %}<tr><td colspan="{{ s.columns|length }}" class="empty">Nothing to report.</td></tr>{% endfor %}</table></div></div>{% endfor %}
+{% endblock %}
