@@ -1,4 +1,4 @@
-{% load portal_tags %}
+{% load portal_tags mandate_tags %}
 <div class="card">
   <h2>{{ title|default:"Account" }}</h2>
   <dl class="kv">
@@ -9,6 +9,10 @@
     <dt>Type</dt><dd>{{ acct.get_account_type_display }} · {{ acct.currency }}</dd>
     <dt>Mobile banking</dt><dd>{% if acct.mobile_user %}Linked to {{ acct.mobile_user.email }}{% else %}Not linked{% endif %}</dd>
     {% with kyc=acct.customer.latest_kyc %}{% if kyc and kyc.signature_image and request.user|can_any:'kyc.documents,teller.cash' %}<dt>Signature</dt><dd class="noprint"><a href="{% url 'customers:kyc_document' reference=kyc.reference kind='signature' %}" target="_blank" rel="noopener"><img src="{% url 'customers:kyc_document' reference=kyc.reference kind='signature' %}" alt="Specimen signature" style="max-width:240px;max-height:90px;border:1px solid #d5dde6;border-radius:6px;background:#fff"></a><br><small>Compare with the signature on the slip before paying out.</small></dd>{% endif %}{% endwith %}
+    {% mandate_for acct as mandate %}{% if mandate %}<dt>Signing mandate</dt><dd><span class="mono">{{ mandate.reference }}</span>
+      <ul style="margin:.2rem 0 .4rem 1rem;padding:0">{% for band in mandate.rules %}<li>{{ band|describe_band }}</li>{% endfor %}</ul>
+      {% for s in mandate.signatories.all %}<div style="margin:.3rem 0"><strong class="mono">{{ s.code }}</strong> {{ s.name }}{% if s.title %}, {{ s.title }}{% endif %} · group {{ s.group }}{% if request.user|can_any:'kyc.documents,teller.cash' %}<br><img class="noprint" src="{% url 'mandates:signature' pk=s.pk %}" alt="Signature of {{ s.name }}" style="max-width:200px;max-height:70px;border:1px solid #d5dde6;border-radius:6px;background:#fff">{% endif %}</div>{% endfor %}
+      <small>Enter the codes of the people who signed the slip in "Signed by".</small></dd>{% endif %}
     <dt>Balance</dt><dd class="big">{{ acct.balance|floatformat:2 }} <small style="display:inline">{{ acct.currency }}</small></dd>
   </dl>
   <p class="noprint"><a href="{% url 'teller:account' account_id=acct.pk %}">Open account page →</a></p>

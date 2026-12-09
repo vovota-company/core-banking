@@ -28,6 +28,7 @@ from core_apps.accounts.models import BankAccount
 from core_apps.approvals import services as approvals
 from core_apps.common.exceptions import BankingError
 from core_apps.common.utils import get_client_ip
+from core_apps.mandates import services as mandates
 from core_apps.portal.rbac import has_perm, require_perm
 from core_apps.transactions import services
 from core_apps.transactions.models import Transaction
@@ -224,6 +225,22 @@ def account_statement(request, account_id):
     return response
 
 
+# ------------------------------------------------------------ account mandates (company signatories)
+def _mandate_error(account, data, applies: bool) -> str:
+    """Check the signatories on the slip against the account's mandate; sets data['mandate_note']."""
+    if not applies:
+        return ""
+    try:
+        data["mandate_note"] = mandates.check(account, data["amount"], data.get("signed_by", ""))
+    except mandates.MandateError as exc:
+        return str(exc.detail)
+    return ""
+
+
+def _with_mandate(narration: str, note: str | None) -> str:
+    return f"{narration} [{note}]"[:200] if note else narration
+
+
 # ------------------------------------------------------------ cash deposit / withdraw
 CASH_KINDS = {
     "deposit": {"service": services.deposit, "action": Action.CASH_DEPOSIT, "label": "Cash deposit",
@@ -246,6 +263,8 @@ def _cash_view(request, kind):
                 form.add_error(None, "Open your till session before handling cash.")
             elif account is None:
                 form.add_error("account_number", "Account not found.")
+            elif (mandate_error := _mandate_error(account, data, kind == "withdraw")):
+                form.add_error("signed_by", mandate_error)
             elif not _consume_token(request, data["form_token"]):
                 form.add_error(None, "This form was already submitted or has expired. "
                                      "Check the journal before trying again.")
@@ -253,7 +272,7 @@ def _cash_view(request, kind):
                 audit_fields = dict(
                     account=account, account_number=account.account_number, amount=data["amount"],
                     currency=account.currency, customer_id_ref=data["customer_id_ref"].strip(),
-                    narration=data["narration"],
+                    narration=_with_mandate(data["narration"], data.get("mandate_note")),
                 )
                 if kind == "withdraw" and data["amount"] >= settings.TELLER_WITHDRAWAL_APPROVAL_THRESHOLD:
                     req = approvals.create_request(
@@ -316,7 +335,9 @@ def transfer(request):
                 form.add_error("from_account", "Account not found.")
             if destination is None:
                 form.add_error("to_account", "Account not found.")
-            if source and destination:
+            if source and destination and (mandate_error := _mandate_error(source, data, True)):
+                form.add_error("signed_by", mandate_error)
+            elif source and destination:
                 if not _consume_token(request, data["form_token"]):
                     form.add_error(None, "This form was already submitted or has expired. "
                                          "Check the journal before trying again.")
@@ -325,7 +346,7 @@ def transfer(request):
                         account=source, account_number=source.account_number,
                         counterparty_account_number=destination.account_number, amount=data["amount"],
                         currency=source.currency, customer_id_ref=data["customer_id_ref"].strip(),
-                        narration=data["narration"],
+                        narration=_with_mandate(data["narration"], data.get("mandate_note")),
                     )
                     if data["amount"] >= settings.TELLER_TRANSFER_APPROVAL_THRESHOLD:
                         req = approvals.create_request(

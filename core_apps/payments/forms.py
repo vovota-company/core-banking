@@ -51,6 +51,9 @@ class OutgoingPaymentForm(forms.Form):
     nostro = forms.ModelChoiceField(queryset=None, required=False, label="Our nostro account (correspondent)",
                                     help_text="Required for a cover payment. Leave empty to pay the beneficiary bank "
                                               "directly.")
+    signed_by = forms.CharField(max_length=40, required=False, label="Signed by (mandate codes)",
+                                help_text="For accounts with a signing mandate: codes of the signatories on the "
+                                          "order, e.g. S1,S3.")
     confirm_identity = forms.BooleanField(label="I checked the customer's signed instruction and signature")
     confirm_not_duplicate = forms.BooleanField(required=False, label="I confirm this is not a duplicate",
                                                help_text="Only needed when the system warns of a possible duplicate.")

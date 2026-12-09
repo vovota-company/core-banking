@@ -15,6 +15,7 @@ MENU = [
     ("Customers", "Customers", "customers:list", "users", ("customers.view",)),
     ("Customers", "Capture customer", "customers:capture", "user-plus", ("customers.capture",)),
     ("Customers", "KYC queue", "customers:kyc_queue", "shield-check", ("kyc.review", "kyc.approve")),
+    ("Customers", "Account mandates", "mandates:index", "pen-tool", ("mandates.capture", "accounts.approve")),
     ("Branch & teller", "My till", "teller:till", "landmark", ("teller.session",)),
     ("Branch & teller", "Find account", "teller:search", "search", ("teller.session", "accounts.view")),
     ("Branch & teller", "Cash deposit", "teller:deposit", "arrow-down", ("teller.cash",)),

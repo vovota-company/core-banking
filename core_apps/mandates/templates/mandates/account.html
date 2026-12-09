@@ -1,0 +1,29 @@
+{% extends "portal/base.html" %}{% load portal_tags mandate_tags %}
+{% block title %}Mandate {{ acct.account_number }}{% endblock %}
+{% block content %}
+<h1>Signing mandate · {{ acct.account_number }}</h1>
+<p class="sub">{{ acct.customer.full_name }} · {{ acct.get_account_type_display }} · {{ acct.currency }}{% if acct.customer.is_company %} · company reg. {{ acct.customer.registration_number }}{% endif %}</p>
+
+<div class="card"><h2>Active mandate</h2>
+{% if active %}<dl class="kv"><dt>Reference</dt><dd class="mono">{{ active.reference }}</dd><dt>Board resolution</dt><dd>{{ active.board_resolution }}</dd>
+<dt>Rules</dt><dd>{% for b in active.rules %}{{ b|describe_band }}<br>{% endfor %}</dd><dt>Approved</dt><dd>{{ active.approved_by.email }} · {{ active.approved_at|date:"Y-m-d H:i" }}</dd></dl>
+<table><tr><th>Code</th><th>Name</th><th>Title</th><th>Group</th><th>ID</th><th>Mobile email</th><th>Signature</th></tr>
+{% for s in active.signatories.all %}<tr><td class="mono">{{ s.code }}</td><td>{{ s.name }}</td><td>{{ s.title }}</td><td>{{ s.group }}</td><td class="mono">{{ s.id_number }}</td><td>{{ s.email|default:"—" }}</td><td><img src="{% url 'mandates:signature' pk=s.pk %}" alt="Signature of {{ s.name }}" style="max-width:180px;max-height:60px;border:1px solid #d5dde6;border-radius:6px;background:#fff"></td></tr>{% endfor %}</table>
+{% else %}<p class="empty">No mandate: any withdrawal is checked against the holder's own signature only.</p>{% endif %}</div>
+
+{% if can_capture %}
+<div class="card"><h2>{% if active %}Replace the mandate{% else %}Capture a mandate{% endif %}</h2>
+<p class="sub">Copy the rules from the board resolution. The new mandate takes effect only after a manager approves it.</p>
+<form method="post" enctype="multipart/form-data" data-once>{% csrf_token %}
+{% include "portal/_form_fields.html" %}
+{{ formset.management_form }}
+{% if formset.non_form_errors %}<div class="alert error">{{ formset.non_form_errors|join:" " }}</div>{% endif %}
+<h3>Signatories</h3><p class="sub">Leave unused rows empty. Codes S1, S2, ... are given in this order.</p>
+{% for f in formset %}<fieldset style="border:1px solid #d5dde6;border-radius:8px;padding:8px 12px;margin-bottom:10px"><legend>Signatory {{ forloop.counter }}</legend>{% with form=f %}{% include "portal/_form_fields.html" %}{% endwith %}</fieldset>{% endfor %}
+<button class="btn" type="submit">{% icon "check" 16 %} Send for approval</button></form></div>
+{% endif %}
+
+<div class="card"><h2>History</h2><table><tr><th>Reference</th><th>Status</th><th>Signatories</th><th>Captured</th><th>Approved</th></tr>
+{% for m in history %}<tr><td class="mono">{{ m.reference }}</td><td><span class="pill {{ m.status }}">{{ m.get_status_display }}</span></td><td>{% for s in m.signatories.all %}{{ s.code }} {{ s.name }} ({{ s.group }}){% if not forloop.last %}, {% endif %}{% endfor %}</td><td>{{ m.created_by.email }} · {{ m.created_at|date:"Y-m-d" }}</td><td>{{ m.approved_by.email|default:"—" }}</td></tr>
+{% empty %}<tr><td colspan="5" class="empty">None.</td></tr>{% endfor %}</table></div>
+{% endblock %}

@@ -17,6 +17,8 @@ from core_apps.accounts.models import BankAccount
 from core_apps.common.permissions import IsMobileCustomer
 from core_apps.common.utils import get_client_ip
 
+from core_apps.mandates import services as mandates
+
 from . import services
 from .filters import TransactionFilter
 from .models import Transaction
@@ -56,6 +58,7 @@ class TransactionViewSet(viewsets.ReadOnlyModelViewSet):
         destination = BankAccount.objects.filter(account_number=data["to_account"]).first()
         if destination is None:
             raise NotFound(f"Account {data['to_account']} not found.")
+        mandates.check_mobile(source, data["amount"], request.user)
         txn = services.transfer(
             source_id=source.pk, destination_id=destination.pk, amount=data["amount"],
             actor=request.user, description=data["description"], ip=get_client_ip(request),

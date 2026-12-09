@@ -55,6 +55,7 @@ LOCAL_APPS = [
     "core_apps.lending",
     "core_apps.treasury",
     "core_apps.eod",
+    "core_apps.mandates",
 ]
 INSTALLED_APPS = DJANGO_APPS + THIRD_PARTY_APPS + LOCAL_APPS
 

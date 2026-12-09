@@ -31,7 +31,7 @@ python manage.py runserver
 * Real installation: skip `seed_demo`; create the Django superuser with `python manage.py createsuperuser`
   (asks for email, names and password; nothing is stored in git); create the first administrator with
   `python manage.py create_staff you@bank.bi --role system_admin --branch HO`, then add staff from **Administration → Staff users**.
-* Tests: `python manage.py test core_apps` (210 tests).
+* Tests: `python manage.py test core_apps` (220 tests).
 
 ## How security works
 
@@ -88,7 +88,7 @@ have no pictures: upload them through *Resubmit* before opening new accounts for
 | Role | Permissions |
 |---|---|
 | Teller | accounts.view, customers.view, teller.cash, teller.session, teller.transfer |
-| Customer Service Officer | accounts.link_mobile, accounts.open_request, accounts.restrict_request, accounts.view, customers.capture, customers.view, kyc.documents |
+| Customer Service Officer | accounts.link_mobile, accounts.open_request, accounts.restrict_request, accounts.view, customers.capture, customers.view, kyc.documents, mandates.capture |
 | KYC Analyst | customers.view, kyc.documents, kyc.review |
 | Compliance Officer | aml.investigate, aml.view, customers.view, kyc.approve, kyc.documents, payments.view |
 | MLRO | aml.decide, aml.investigate, aml.view, customers.view, kyc.approve, kyc.documents, payments.view |
@@ -222,6 +222,28 @@ up to yesterday, in order).
 5. **Trial balance snapshot** kept with the day. Each day runs in one database transaction: if a step fails, nothing
    of that day is kept and the error is shown.
 
+## Company accounts and signing mandates
+
+At capture, choose **Customer type: Company** and give the registered name, trade register number and NIF; the person
+named is the legal representative. For any account (usually a company's), Customer Service opens the customer →
+**Mandate** next to the account (`mandates.capture`) and enters, from the board resolution:
+
+* the **signatories**: name, title, group (A, B, C), ID number, specimen signature picture, and optionally the email
+  of the company's mobile banking login. They get codes S1, S2, ...
+* the **signing rules**, one band per line, e.g. `5000: any 1`, `50000: A1 + B1`, `above: A2`.
+
+The mandate takes effect when a Branch Manager / Head of Operations approves it (approval kind `mandate`,
+`accounts.approve`); a new mandate replaces the old one, which is kept in the history. The active mandate is enforced:
+
+* **Counter** withdrawals and transfers: the teller types the codes of the people who signed the slip ("Signed by",
+  e.g. `S1,S3`); the account card shows each signatory's specimen signature (every view is audited). The signers are
+  written into the teller journal.
+* **Outgoing SWIFT payments**: same "Signed by" field on the payment order.
+* **Mobile banking** (transfers and currency exchange): allowed only when the login's email is a signatory's and that
+  person may sign alone for the amount; otherwise "sign at the branch".
+
+Accounts without a mandate work as before (the holder's own signature).
+
 ## FRS coverage (Marov Bank Functional Requirements Specification)
 
 | FRS area | Status |
@@ -237,10 +259,11 @@ up to yesterday, in order).
 | Lending and credit | Built – products, applications with affordability check, tiered approval, disbursement with approval, schedules, repayments, arrears classification, write-off |
 | FX and treasury | Built – rate sheet with approval of large moves, customer exchange (counter and mobile), interbank deals, positions, limits, revaluation |
 | End of day | Built – blocking checks, loan collection and arrears, deposit interest accrual and payment with tax, FX revaluation, trial balance snapshot, nightly command |
+| Corporate accounts and mandates | Built – company customers, versioned mandates with signatory groups and amount bands, approval, enforced at counter, SWIFT and mobile |
 | Mobile banking | Built – banker-linked accounts, full history incl. teller operations, transfers, cards. No cash in or out |
 
 **Not built** (outside this delivery): local clearing (ACH / RTGS), a live SWIFT connection, money-market and securities treasury,
-corporate accounts and mandates, risk register, regulatory reporting
+risk register, regulatory reporting
 packs. Treat this as a secure base to extend, not a complete bank.
 
 ## Layout

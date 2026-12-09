@@ -18,6 +18,7 @@ urlpatterns = [
     path("staff/ledger/", include("core_apps.ledger.urls")),
     path("staff/payments/", include("core_apps.payments.urls")),
     path("staff/vault/", include("core_apps.vault.urls")),
+    path("staff/mandates/", include("core_apps.mandates.urls")),
     path("staff/lending/", include("core_apps.lending.urls")),
     path("staff/treasury/", include("core_apps.treasury.urls")),
     path("staff/eod/", include("core_apps.eod.urls")),

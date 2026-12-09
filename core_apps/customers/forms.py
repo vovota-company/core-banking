@@ -30,7 +30,12 @@ class KYCDocumentsMixin:
 
 
 class CaptureForm(KYCDocumentsMixin, forms.Form):
-    first_name = forms.CharField(max_length=60)
+    kind = forms.ChoiceField(choices=[("individual", "Individual"), ("company", "Company / organisation")],
+                             initial="individual", required=False, label="Customer type")
+    company_name = forms.CharField(max_length=140, required=False, label="Company registered name")
+    registration_number = forms.CharField(max_length=60, required=False, label="Trade register number")
+    tax_id = forms.CharField(max_length=40, required=False, label="Tax ID (NIF)")
+    first_name = forms.CharField(max_length=60, help_text="For a company: the legal representative")
     last_name = forms.CharField(max_length=60)
     email = forms.EmailField()
     phone_number = forms.RegexField(r"^\+?[0-9]{7,15}$", required=False, error_messages={
@@ -74,7 +79,17 @@ class CaptureForm(KYCDocumentsMixin, forms.Form):
             raise forms.ValidationError("The ID document has expired.")
         return value
 
-    USER_FIELDS = ("first_name", "last_name", "email", "phone_number", "country", "date_of_birth")
+    def clean(self):
+        cleaned = super().clean()
+        cleaned["kind"] = cleaned.get("kind") or "individual"
+        if cleaned["kind"] == "company":
+            for f in ("company_name", "registration_number"):
+                if not (cleaned.get(f) or "").strip():
+                    self.add_error(f, "Required for a company.")
+        return cleaned
+
+    USER_FIELDS = ("kind", "company_name", "registration_number", "tax_id", "first_name", "last_name", "email",
+                   "phone_number", "country", "date_of_birth")
 
     def split(self):
         d = self.cleaned_data
