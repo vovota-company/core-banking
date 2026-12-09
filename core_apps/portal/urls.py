@@ -1,6 +1,6 @@
 from django.urls import path
 
-from . import views
+from . import mfa_views, views
 
 app_name = "portal"
 
@@ -9,6 +9,11 @@ urlpatterns = [
     path("login/", views.StaffLoginView.as_view(), name="login"),
     path("logout/", views.StaffLogoutView.as_view(), name="logout"),
     path("password/", views.password_change, name="password_change"),
+    path("mfa/", mfa_views.verify, name="mfa"),
+    path("mfa/setup/", mfa_views.setup, name="mfa_setup"),
+    path("mfa/security/", mfa_views.manage, name="mfa_manage"),
+    path("mfa/recovery-codes/", mfa_views.regenerate, name="mfa_regenerate"),
+    path("users/<uuid:pk>/mfa-reset/", views.user_mfa_reset, name="user_mfa_reset"),
     path("users/", views.users, name="users"),
     path("users/new/", views.user_create, name="user_create"),
     path("users/<uuid:pk>/edit/", views.user_edit, name="user_edit"),

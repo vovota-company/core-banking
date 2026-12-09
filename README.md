@@ -31,7 +31,7 @@ python manage.py runserver
 * Real installation: skip `seed_demo`; create the Django superuser with `python manage.py createsuperuser`
   (asks for email, names and password; nothing is stored in git); create the first administrator with
   `python manage.py create_staff you@bank.bi --role system_admin --branch HO`, then add staff from **Administration → Staff users**.
-* Tests: `python manage.py test core_apps` (171 tests).
+* Tests: `python manage.py test core_apps` (180 tests).
 
 ## How security works
 
@@ -49,6 +49,11 @@ python manage.py runserver
   **Verify integrity** re-computes the chain.
 * **Double-entry general ledger**: every deposit, withdrawal and transfer (online API, teller, approved) posts a balanced
   journal. Journals are immutable; corrections are reversals. Trial balance and customer sub-ledger ⇄ GL reconciliation page.
+* **Two-step sign in (MFA) for all staff and Django admin**: after the password, a 6-digit code from an authenticator
+  app (Google / Microsoft Authenticator, FreeOTP). First sign-in enrols the phone by QR code and shows 8 one-time
+  recovery codes. Secrets are encrypted at rest, a code works once, 5 wrong codes sign the user out, every step is
+  audited. Lost phone: **Administration → Staff users → Reset MFA**, or `python manage.py reset_staff_mfa <email>` for
+  privileged accounts. `STAFF_MFA_REQUIRED=False` in `.envs/.env.local` turns it off (demo machines only).
 * Session hardening: 30-minute inactivity timeout, login lock-out (5 failures / 15 min), temporary passwords must be
   changed at first sign-in, secure cookies outside DEBUG.
 
@@ -166,7 +171,7 @@ Set in `.envs/.env.local` before real use: `BANK_BIC` (placeholder `MAROBIBI`), 
 | Mobile banking | Built – banker-linked accounts, full history incl. teller operations, transfers, cards. No cash in or out |
 
 **Not built** (outside this delivery): local clearing (ACH / RTGS), a live SWIFT connection, lending and credit workflows, treasury and FX,
-bank reconciliation and EOD batch, corporate accounts and mandates, MFA for staff, risk register, regulatory reporting
+bank reconciliation and EOD batch, corporate accounts and mandates, risk register, regulatory reporting
 packs, vault management. Treat this as a secure base to extend, not a complete bank.
 
 ## Layout

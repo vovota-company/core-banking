@@ -19,6 +19,7 @@
         <a class="btn secondary sm" href="{% url 'portal:user_edit' pk=u.pk %}">Role</a>
         <form method="post" action="{% url 'portal:user_toggle' pk=u.pk %}">{% csrf_token %}<button class="btn secondary sm" type="submit">{% if u.is_active %}Suspend{% else %}Reactivate{% endif %}</button></form>
         <form method="post" action="{% url 'portal:user_reset' pk=u.pk %}">{% csrf_token %}<button class="btn secondary sm" type="submit">Reset password</button></form>
+        <form method="post" action="{% url 'portal:user_mfa_reset' pk=u.pk %}">{% csrf_token %}<button class="btn secondary sm" type="submit">Reset MFA</button></form>
         {% endif %}
       </td></tr>
     {% empty %}<tr><td colspan="5" class="empty">No staff found.</td></tr>{% endfor %}
