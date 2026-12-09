@@ -1,0 +1,9 @@
+{% extends "portal/base.html" %}{% load portal_tags %}
+{% block title %}Report a loss event{% if my_actions %}<div class="card" style="max-width:760px"><h2>Risk actions assigned to you</h2><ul>{% for a in my_actions %}<li><a href="{% url 'risk:detail' reference=a.risk.reference %}">{{ a.risk.reference }}</a>: {{ a.description }} (due {{ a.due_date }}){% if a.overdue %} <span class="pill rejected">overdue</span>{% endif %}</li>{% endfor %}</ul></div>{% endif %}
+{% endblock %}
+{% block content %}
+<h1>Report a loss event</h1>
+<p class="sub">Any loss or near miss: fraud, a cash shortage, a wrong payment, a system outage, a fine. Report it even if the money was recovered. The risk team reviews it and links it to the register.</p>
+<div class="card" style="max-width:760px"><form method="post" data-once>{% csrf_token %}{% include "portal/_form_fields.html" %}<button class="btn" type="submit">{% icon "alert" 16 %} Report</button></form></div>
+{% if my_actions %}<div class="card" style="max-width:760px"><h2>Risk actions assigned to you</h2><ul>{% for a in my_actions %}<li><a href="{% url 'risk:detail' reference=a.risk.reference %}">{{ a.risk.reference }}</a>: {{ a.description }} (due {{ a.due_date }}){% if a.overdue %} <span class="pill rejected">overdue</span>{% endif %}</li>{% endfor %}</ul></div>{% endif %}
+{% endblock %}

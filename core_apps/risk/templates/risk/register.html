@@ -1,0 +1,38 @@
+{% extends "portal/base.html" %}{% load portal_tags %}
+{% block title %}Risk register{% endblock %}
+{% block content %}
+<style>
+.heat td{width:46px;height:38px;text-align:center;font-weight:600;border:2px solid #fff}
+.r-low{background:#d9f2e3}.r-medium{background:#fff1c2}.r-high{background:#ffd3b0}.r-critical{background:#f8b4b4}
+.kri-green{border-left:5px solid #2f9e62}.kri-amber{border-left:5px solid #e0a100}.kri-red{border-left:5px solid #d64545}
+</style>
+<h1>Risk register</h1>
+<p class="sub">Risks are scored likelihood × impact (1 to 5 each) before controls (inherent) and after (residual). Risk appetite: residual score up to {{ appetite }}; accepting a risk above it needs the CEO.{% if above %} <b>{{ above }} open risk{{ above|pluralize }} above appetite.</b>{% endif %}</p>
+{% if can_manage %}<p><a class="btn" href="{% url 'risk:new' %}">{% icon "plus" 16 %} Add a risk</a></p>{% endif %}
+
+<div class="card"><h2>Key risk indicators</h2><p class="sub">Read live from the system. Green, amber, red against the thresholds in RISK_KRI_THRESHOLDS.</p>
+<table><tr><th>Indicator</th><th class="num">Value</th><th class="num">Amber from</th><th class="num">Red from</th></tr>
+{% for k in kris %}<tr class="kri-{{ k.level }}"><td>{{ k.name }}{% if k.note %}<br><small>{{ k.note }}</small>{% endif %}</td><td class="num"><b>{{ k.value }}{{ k.unit }}</b></td><td class="num">{{ k.amber }}{{ k.unit }}</td><td class="num">{{ k.red }}{{ k.unit }}</td></tr>{% endfor %}</table></div>
+
+<div class="grid" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:16px">
+<div class="card"><h2>Heat map (residual, open risks)</h2>
+<table class="heat"><tr><th></th><th colspan="5" style="text-align:center">Likelihood →</th></tr>
+{% for row in heat %}<tr><th>Impact {{ row.impact }}</th>{% for c in row.cells %}<td class="r-{{ c.rating }}">{% if c.count %}{{ c.count }}{% endif %}</td>{% endfor %}</tr>{% endfor %}
+<tr><th></th>{% for i in "12345" %}<th style="text-align:center">{{ i }}</th>{% endfor %}</tr></table></div>
+<div class="card"><h2>Needs attention</h2>
+<h3>Overdue actions</h3><ul>{% for a in overdue %}<li><a href="{% url 'risk:detail' reference=a.risk.reference %}">{{ a.risk.reference }}</a>: {{ a.description }} ({{ a.owner.email }}, due {{ a.due_date }})</li>{% empty %}<li class="muted">None.</li>{% endfor %}</ul>
+<h3>Review due</h3><ul>{% for r in review_due %}<li><a href="{% url 'risk:detail' reference=r.reference %}">{{ r.reference }}</a> {{ r.title }} (due {{ r.next_review }})</li>{% empty %}<li class="muted">None.</li>{% endfor %}</ul></div>
+</div>
+
+<div class="card"><h2>Risks</h2>
+<form method="get" class="row" style="gap:8px;margin-bottom:10px"><select name="category" onchange="this.form.submit()"><option value="">All categories</option>{% for v, l in categories %}<option value="{{ v }}" {% if v == category %}selected{% endif %}>{{ l }}</option>{% endfor %}</select>
+<select name="status" onchange="this.form.submit()"><option value="open" {% if status == "open" %}selected{% endif %}>Not closed</option><option value="" {% if not status %}selected{% endif %}>All</option>{% for v, l in statuses %}<option value="{{ v }}" {% if v == status %}selected{% endif %}>{{ l }}</option>{% endfor %}</select></form>
+<table><tr><th>Reference</th><th>Risk</th><th>Category</th><th>Owner</th><th class="num">Inherent</th><th class="num">Residual</th><th>Status</th><th>Review</th></tr>
+{% for r in risks %}<tr><td class="mono"><a href="{% url 'risk:detail' reference=r.reference %}">{{ r.reference }}</a></td><td>{{ r.title }}<br><small>{{ r.department }}</small></td><td>{{ r.get_category_display }}</td><td>{{ r.owner.email }}</td>
+<td class="num"><span class="pill r-{{ r.inherent_rating }}">{{ r.inherent_score }}</span></td><td class="num"><span class="pill r-{{ r.residual_rating }}">{{ r.residual_score }}</span>{% if r.above_appetite %}<br><small>above appetite</small>{% endif %}</td><td>{{ r.get_status_display }}</td><td>{{ r.next_review }}</td></tr>
+{% empty %}<tr><td colspan="8" class="empty">No risks recorded.</td></tr>{% endfor %}</table></div>
+
+<div class="card"><h2>Recent loss events</h2><table><tr><th>Reference</th><th>Occurred</th><th>Category</th><th class="num">Net loss</th><th>Risk</th><th>Status</th></tr>
+{% for e in events %}<tr><td class="mono"><a href="{% url 'risk:event' reference=e.reference %}">{{ e.reference }}</a></td><td>{{ e.occurred_on }}</td><td>{{ e.get_category_display }}{% if e.near_miss %} (near miss){% endif %}</td><td class="num">{{ e.net_loss|floatformat:2 }} {{ e.currency }}</td><td>{{ e.risk.reference|default:"—" }}</td><td>{{ e.get_status_display }}</td></tr>
+{% empty %}<tr><td colspan="6" class="empty">No loss events reported.</td></tr>{% endfor %}</table></div>
+{% endblock %}

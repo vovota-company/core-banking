@@ -1,0 +1,18 @@
+{% extends "portal/base.html" %}{% load portal_tags %}
+{% block title %}{{ e.reference }}{% endblock %}
+{% block content %}
+<h1>Loss event {{ e.reference }}</h1>
+<p class="sub">{{ e.get_category_display }}{% if e.near_miss %} · near miss{% endif %} · {{ e.get_status_display }}</p>
+<div class="card"><dl class="kv">
+<dt>Occurred / discovered</dt><dd>{{ e.occurred_on }} / {{ e.discovered_on }}</dd>
+<dt>What happened</dt><dd>{{ e.description|linebreaksbr }}</dd>
+<dt>Gross loss</dt><dd>{{ e.gross_loss|floatformat:2 }} {{ e.currency }}</dd><dt>Recovered</dt><dd>{{ e.recovered|floatformat:2 }} {{ e.currency }}</dd><dt>Net loss</dt><dd><b>{{ e.net_loss|floatformat:2 }} {{ e.currency }}</b></dd>
+<dt>Reported by</dt><dd>{{ e.reported_by.email }}{% if e.branch %} · {{ e.branch }}{% endif %} · {{ e.created_at|date:"Y-m-d H:i" }}</dd>
+{% if e.reviewed_by %}<dt>Reviewed by</dt><dd>{{ e.reviewed_by.email }}</dd><dt>Root cause</dt><dd>{{ e.root_cause|linebreaksbr }}</dd><dt>Risk</dt><dd>{% if e.risk %}<a href="{% url 'risk:detail' reference=e.risk.reference %}">{{ e.risk.reference }} {{ e.risk.title }}</a>{% else %}—{% endif %}</dd>{% endif %}
+</dl></div>
+{% if can_review %}<div class="card" style="max-width:760px"><h2>Review</h2><form method="post" data-once>{% csrf_token %}
+<label>Risk in the register</label><select name="risk"><option value="">— none —</option>{% for r in risks %}<option value="{{ r.reference }}" {% if e.risk_id == r.pk %}selected{% endif %}>{{ r.reference }} {{ r.title }}</option>{% endfor %}</select>
+<label>Root cause</label><textarea name="root_cause" rows="3" required>{{ e.root_cause }}</textarea>
+<label><input type="checkbox" name="close" value="1"> Close the event</label>
+<button class="btn" type="submit">Save review</button></form></div>{% endif %}
+{% endblock %}
