@@ -33,7 +33,7 @@ from core_apps.transactions import services as money
 
 from . import controls
 from . import iso20022 as iso
-from .iso20022 import cancellation, common, pacs002, pacs004, pacs008, pacs009, statements
+from .iso20022 import cancellation, common, notice, pacs002, pacs004, pacs008, pacs009, statements
 from .models import CorrespondentAccount, NostroStatement, Payment, StatementEntry, SwiftMessage
 
 S = Payment.Status
@@ -507,6 +507,10 @@ def import_message(*, maker, data: bytes, filename: str = "", request=None) -> I
         return _import_pacs004(d, maker=maker, data=data, filename=filename, request=request)
     if d.name == "camt.056":
         return _import_camt056(d, maker=maker, data=data, filename=filename, request=request)
+    if d.name == "camt.052":
+        return _import_intraday(d, maker=maker, data=data, filename=filename, request=request)
+    if d.name == "camt.057":
+        return _import_notice(d, maker=maker, data=data, filename=filename, request=request)
     if d.name in ("camt.053", "camt.054"):
         return _import_statement(d, maker=maker, data=data, filename=filename, request=request)
     if d.name == "camt.029":
@@ -1299,3 +1303,152 @@ def reconciliation(corr: CorrespondentAccount) -> dict:
         "latest": latest, "gl_balance": gl_balance,
         "difference": (latest.closing_balance - gl_balance) if latest else None,
     }
+
+
+# ------------------------------------------------------------------ intraday reports and notices to receive
+def _import_intraday(d, *, maker, data, filename, request) -> ImportResult:
+    """camt.052: kept for information; reconciliation is done on the end-of-day camt.053."""
+    st = statements.parse(data, detected=d)
+    sender = (st.header.get("from_bic") or st.servicer_bic).upper()
+    corr = _statement_account(st, sender)
+    result = ImportResult()
+    where = str(corr) if corr else f"account {st.account} {st.currency} at {st.servicer_bic or sender or '?'}"
+    booked = [e for e in st.entries if e.status in ("BOOK", "")]
+    credits = sum((e.amount for e in booked if e.credit), Decimal("0"))
+    debits = sum((e.amount for e in booked if not e.credit), Decimal("0"))
+    balance = st.balance("ITBD") or st.balance("CLBD") or st.balance("CLAV")
+    line = (f"camt.052 intraday report for {where}: {len(st.entries)} entries (in {credits:,.2f}, out {debits:,.2f})"
+            + (f", balance {balance:,.2f} {st.currency}" if balance is not None else "")
+            + ". For information: reconcile on the end-of-day statement (camt.053).")
+    result.message = _store_incoming(d=d, message_id=st.message_id, counterparty=sender, data=data, filename=filename,
+                                     maker=maker, request=request, summary=line)
+    result.lines.append(line)
+    audit(request, "intraday_report_imported", actor=maker, object_type="swift_message",
+          object_id=str(result.message.pk), reference=st.message_id[:40], detail=line)
+    return result
+
+
+def _import_notice(d, *, maker, data, filename, request) -> ImportResult:
+    """camt.057 from another bank: money is announced. Linked to the payment when it has already arrived."""
+    n = notice.parse(data, detected=d)
+    sender = (n.header.get("from_bic") or n.account_owner_bic or "").upper()
+    result = ImportResult()
+    found = None
+    for item in n.items:
+        if item.uetr:
+            found = Payment.objects.filter(uetr=item.uetr, direction=Payment.Direction.INCOMING).first() or found
+    summary = (f"camt.057 notice to receive {n.total:,.2f} {n.currency} from {sender or '?'}, expected "
+               f"{min((i.expected_value_date for i in n.items if i.expected_value_date), default='—')}")
+    result.message = _store_incoming(d=d, message_id=n.message_id, counterparty=sender, data=data, filename=filename,
+                                     maker=maker, request=request, summary=summary)
+    if found is not None:
+        result.message.payment = found
+        result.lines.append(f"{summary}. It matches incoming payment {found.reference}.")
+    else:
+        result.message.status = M.Status.NEEDS_ACTION
+        result.lines.append(f"{summary}. No payment has arrived for it yet; watch for the pacs.008 / pacs.009 and "
+                            "the statement.")
+    result.message.save()
+    audit(request, "notice_to_receive_imported", actor=maker, object_type="swift_message",
+          object_id=str(result.message.pk), reference=n.message_id[:40], detail=result.lines[-1])
+    return result
+
+
+@transaction.atomic
+def send_notice_to_receive(*, user, correspondent: CorrespondentAccount, amount: Decimal, value_date,
+                           debtor_agent_bic: str, uetr: str = "", info: str = "", request=None) -> SwiftMessage:
+    """camt.057 to the bank that holds our nostro: funds are coming to our account with them."""
+    if correspondent.kind != CorrespondentAccount.Kind.NOSTRO or not correspondent.is_active:
+        raise PaymentError("A notice to receive is sent to the bank holding one of our active nostro accounts.")
+    if amount is None or amount <= 0:
+        raise PaymentError("The amount must be greater than zero.")
+    debtor_agent_bic = (debtor_agent_bic or "").strip().upper()
+    if not common.is_bic(debtor_agent_bic):
+        raise PaymentError("Give the BIC of the bank the money comes from.")
+    if value_date < timezone.localdate():
+        raise PaymentError("The expected value date is in the past.")
+    message_id = new_message_id()
+    n = notice.Notice(message_id=message_id, created_at=_now_iso(), notification_id=message_id,
+                      account=correspondent.account_number, currency=correspondent.currency,
+                      account_owner_bic=settings.BANK_BIC, account_servicer_bic=correspondent.bic,
+                      items=[notice.NoticeItem(item_id=message_id, uetr=(uetr or "").strip().lower(), amount=amount,
+                                               currency=correspondent.currency, expected_value_date=value_date,
+                                               debtor_agent_bic=debtor_agent_bic, info=(info or "").strip())])
+    return queue_message(doc=notice.build_document(n), msg_type="camt.057", msg_def=notice.MSG_DEF,
+                         message_id=message_id, to_bic=correspondent.bic, user=user, request=request,
+                         summary=f"Notice to receive {amount:,.2f} {correspondent.currency} on {value_date} "
+                                 f"from {debtor_agent_bic}")
+
+
+# ------------------------------------------------------------------ vostro statements (camt.053 out)
+def _vostro_entry(line, payments: dict):
+    j = line.journal
+    credit = line.credit > 0
+    p = payments.get(j.source_ref)
+    e = statements.Entry(amount=line.credit if credit else line.debit, currency=j.currency, credit=credit,
+                         booking_date=j.posting_date, value_date=j.value_date, servicer_ref=j.reference,
+                         entry_ref=j.reference, info=(line.memo or j.description)[:140])
+    if p is not None:
+        bank = p.kind == Payment.Kind.BANK
+        if credit:
+            e.bank_code = "/".join(statements.BTC_FI_RECEIVED if bank else statements.BTC_RECEIVED_XB)
+        else:
+            e.bank_code = "/".join(statements.BTC_FI_ISSUED if bank else statements.BTC_ISSUED_XB)
+        e.uetr, e.end_to_end_id, e.instruction_id = p.uetr, p.end_to_end_id, p.instruction_id
+        e.message_id = p.message_id
+        e.info = (p.remittance_info or e.info)[:140]
+    e.reversal = j.source == Journal.Source.REVERSAL
+    return e
+
+
+def vostro_movements(corr: CorrespondentAccount, from_date, to_date):
+    """(opening balance, lines, closing balance) of a vostro from the GL, from the holder's point of view:
+    positive = we owe them (credit balance on our 'due to banks' account)."""
+    from django.db.models import Sum
+
+    from core_apps.ledger.models import JournalLine
+
+    if corr.kind != CorrespondentAccount.Kind.VOSTRO:
+        raise PaymentError("Statements are produced for vostro accounts (accounts other banks hold with us).")
+    if from_date > to_date:
+        raise PaymentError("The period starts after it ends.")
+    shared = CorrespondentAccount.objects.filter(kind=CorrespondentAccount.Kind.VOSTRO, gl_code=corr.gl_code,
+                                                 currency=corr.currency).exclude(pk=corr.pk)
+    if shared.exists():
+        raise PaymentError(f"GL {corr.gl_code} also mirrors the vostro of {shared.first().bic}: give each vostro its "
+                           "own GL account, or the statement would mix two banks' money.")
+    base = JournalLine.objects.filter(account__code=corr.gl_code, journal__currency=corr.currency)
+    before = base.filter(journal__posting_date__lt=from_date).aggregate(d=Sum("debit"), c=Sum("credit"))
+    opening = (before["c"] or Decimal("0")) - (before["d"] or Decimal("0"))
+    lines = list(base.filter(journal__posting_date__gte=from_date, journal__posting_date__lte=to_date)
+                 .select_related("journal").order_by("journal__posting_date", "journal__created_at", "pk"))
+    closing = opening + sum((l.credit - l.debit for l in lines), Decimal("0"))
+    return opening, lines, closing
+
+
+@transaction.atomic
+def send_vostro_statement(*, user, correspondent: CorrespondentAccount, from_date, to_date, request=None) -> SwiftMessage:
+    """camt.053 of a vostro account to the bank that owns it, built from our ledger."""
+    corr = correspondent
+    opening, lines, closing = vostro_movements(corr, from_date, to_date)
+    refs = {l.journal.source_ref for l in lines if l.journal.source_ref}
+    payments = {}
+    for p in Payment.objects.filter(Q(reference__in=refs) | Q(transaction__reference__in=refs)).select_related(
+            "transaction"):
+        payments[p.reference] = p
+        if p.transaction_id:
+            payments[p.transaction.reference] = p
+    sequence = SwiftMessage.objects.filter(direction=M.Direction.OUTGOING, msg_type="camt.053",
+                                           counterparty_bic=corr.bic).count() + 1
+    message_id = new_message_id()
+    st = statements.Statement(
+        kind="camt.053", message_id=message_id, created_at=_now_iso(),
+        statement_id=f"{corr.currency}{to_date:%Y%m%d}{sequence:04d}", sequence=str(sequence),
+        account=corr.account_number, currency=corr.currency, servicer_bic=settings.BANK_BIC,
+        from_date=from_date, to_date=to_date,
+        balances=[("OPBD", opening, from_date), ("CLBD", closing, to_date)],
+        entries=[_vostro_entry(l, payments) for l in lines])
+    return queue_message(doc=statements.build_053(st), msg_type="camt.053", msg_def=statements.MSG_DEF_053,
+                         message_id=message_id, to_bic=corr.bic, user=user, request=request,
+                         summary=f"Vostro statement {corr.currency} {from_date} to {to_date}: {len(lines)} entries, "
+                                 f"closing {closing:,.2f}")

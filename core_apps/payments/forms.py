@@ -288,3 +288,40 @@ class SanctionsImportForm(forms.Form):
                                                          "reference. First row is the header.")
     replace_source = forms.BooleanField(required=False, label="Deactivate the existing entries of the sources in "
                                                               "this file first (full list refresh)")
+
+
+class NoticeToReceiveForm(forms.Form):
+    nostro = forms.ModelChoiceField(queryset=None, label="Money will arrive on our nostro")
+    amount = forms.DecimalField(max_digits=18, decimal_places=2, min_value=Decimal("0.01"))
+    value_date = forms.DateField(label="Expected value date", widget=forms.DateInput(attrs={"type": "date"}))
+    debtor_agent_bic = forms.CharField(max_length=11, label="Bank sending the money (BIC)")
+    uetr = forms.CharField(max_length=36, required=False, label="UETR of the payment, if known")
+    info = forms.CharField(max_length=140, required=False, label="Details (e.g. deal reference)")
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        from .models import CorrespondentAccount
+
+        self.fields["nostro"].queryset = CorrespondentAccount.objects.filter(
+            kind=CorrespondentAccount.Kind.NOSTRO, is_active=True)
+
+    def clean_info(self):
+        return _swift_text(self.cleaned_data["info"], "Details")
+
+
+class VostroStatementForm(forms.Form):
+    vostro = forms.ModelChoiceField(queryset=None, label="Vostro account")
+    from_date = forms.DateField(widget=forms.DateInput(attrs={"type": "date"}))
+    to_date = forms.DateField(widget=forms.DateInput(attrs={"type": "date"}))
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        from .models import CorrespondentAccount
+
+        self.fields["vostro"].queryset = CorrespondentAccount.objects.filter(kind=CorrespondentAccount.Kind.VOSTRO)
+
+    def clean(self):
+        data = super().clean()
+        if data.get("from_date") and data.get("to_date") and data["from_date"] > data["to_date"]:
+            raise forms.ValidationError("The period starts after it ends.")
+        return data

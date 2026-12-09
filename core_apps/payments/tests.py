@@ -943,3 +943,141 @@ class ScreeningAndDuplicateTests(PaymentsBase):
         self.assertTrue(SanctionsEntry.objects.filter(name="Ivan Example", source="OFAC SDN").exists())
         self.login(self.officer)
         self.assertEqual(self.client.get(reverse("payments:sanctions")).status_code, 403)
+
+
+# ------------------------------------------------------------------ vostro statements, camt.052, camt.057
+from datetime import timedelta  # noqa: E402
+
+from django.utils import timezone  # noqa: E402
+
+from . import services  # noqa: E402
+from .iso20022 import notice, statements  # noqa: E402
+
+
+def camt052(*, account="36001234", msg_id="CITI-RPT-1"):
+    return f"""<?xml version="1.0" encoding="UTF-8"?>
+<Document xmlns="urn:iso:std:iso:20022:tech:xsd:camt.052.001.08"><BkToCstmrAcctRpt>
+ <GrpHdr><MsgId>{msg_id}</MsgId><CreDtTm>2026-12-09T12:00:00Z</CreDtTm></GrpHdr>
+ <Rpt><Id>RPT-1</Id><CreDtTm>2026-12-09T12:00:00Z</CreDtTm>
+  <Acct><Id><Othr><Id>{account}</Id></Othr></Id><Ccy>USD</Ccy><Svcr><FinInstnId><BICFI>CITIUS33</BICFI></FinInstnId></Svcr></Acct>
+  <Bal><Tp><CdOrPrtry><Cd>ITBD</Cd></CdOrPrtry></Tp><Amt Ccy="USD">9600.00</Amt><CdtDbtInd>CRDT</CdtDbtInd><Dt><Dt>2026-12-09</Dt></Dt></Bal>
+  <Ntry><Amt Ccy="USD">400.00</Amt><CdtDbtInd>DBIT</CdtDbtInd><Sts><Cd>BOOK</Cd></Sts><BookgDt><Dt>2026-12-09</Dt></BookgDt><AcctSvcrRef>C1</AcctSvcrRef></Ntry>
+ </Rpt></BkToCstmrAcctRpt></Document>""".encode()
+
+
+def camt057(*, uetr="", msg_id="DEUT-057-1", amount="5000.00"):
+    item_uetr = f"<UETR>{uetr}</UETR>" if uetr else ""
+    return f"""<?xml version="1.0" encoding="UTF-8"?>
+<Document xmlns="urn:iso:std:iso:20022:tech:xsd:camt.057.001.06"><NtfctnToRcv>
+ <GrpHdr><MsgId>{msg_id}</MsgId><CreDtTm>2026-12-09T08:00:00Z</CreDtTm></GrpHdr>
+ <Ntfctn><Id>N-1</Id><Acct><Id><Othr><Id>DEUT-VOSTRO-1</Id></Othr></Id><Ccy>USD</Ccy></Acct>
+  <AcctOwnr><Agt><FinInstnId><BICFI>DEUTDEFF</BICFI></FinInstnId></Agt></AcctOwnr>
+  <Itm><Id>I-1</Id>{item_uetr}<Amt Ccy="USD">{amount}</Amt><XpctdValDt>2026-12-10</XpctdValDt>
+   <DbtrAgt><FinInstnId><BICFI>DEUTDEFF</BICFI></FinInstnId></DbtrAgt></Itm>
+ </Ntfctn></NtfctnToRcv></Document>""".encode()
+
+
+@override_settings(BANK_BIC="MAROBIBI", SWIFT_OUTBOX_DIR=OUTBOX)
+class VostroAndNoticeTests(PaymentsBase):
+    def setUp(self):
+        super().setUp()
+        from core_apps.ledger.services import ensure_default_chart
+        ensure_default_chart()
+        ChartAccount.objects.create(code="2041", name="Vostro Deutsche Bank USD", category="liability")
+        ChartAccount.objects.create(code="1031", name="Nostro Citibank NY USD", category="asset")
+        self.vostro = CorrespondentAccount.objects.create(
+            kind="vostro", bic="DEUTDEFF", bank_name="Deutsche Bank", currency="USD", account_number="DEUT-VOSTRO-1",
+            gl_code="2041", created_by=self.head_ops)
+        self.nostro = CorrespondentAccount.objects.create(
+            kind="nostro", bic="CITIUS33", bank_name="Citibank NY", currency="USD", account_number="36001234",
+            gl_code="1031", created_by=self.head_ops)
+        self.finance = staff_user("finance_officer", branch=self.ho)
+        self.dealer = staff_user("treasury_dealer", branch=self.ho)
+
+    def credit_incoming(self):
+        self.upload(incoming_xml(account=self.acct.account_number))
+        payment = Payment.objects.get(direction="in")
+        self.client.post(reverse("payments:credit", kwargs={"reference": payment.reference}),
+                         {"account_number": self.acct.account_number, "confirm_name": "on"})
+        payment.refresh_from_db()
+        self.approve(payment)
+        self.assertEqual(payment.status, Payment.Status.CREDITED)
+        return payment
+
+    def test_vostro_statement_from_the_ledger(self):
+        payment = self.credit_incoming()   # INDA: Deutsche Bank's vostro (2041) is debited 250
+        today = timezone.localdate()
+        url = reverse("payments:vostro_statement")
+        self.login(self.finance)
+        params = {"vostro": self.vostro.pk, "from_date": (today - timedelta(days=1)).isoformat(),
+                  "to_date": today.isoformat()}
+        res = self.client.get(url, params)
+        self.assertEqual(res.context["preview"]["closing"], Decimal("-250.00"))
+        self.assertEqual(len(res.context["preview"]["lines"]), 1)
+        with self.captureOnCommitCallbacks(execute=True):
+            res = self.client.post(url, {**params, "action": "send"})
+        msg = SwiftMessage.objects.get(direction="out", msg_type="camt.053")
+        self.assertRedirects(res, reverse("payments:message", kwargs={"reference": msg.reference}))
+        self.assertEqual((msg.counterparty_bic, msg.status), ("DEUTDEFF", SwiftMessage.Status.QUEUED))
+        self.assertTrue((Path(OUTBOX) / msg.filename).exists())
+        self.assertIn("<AppHdr", msg.xml)
+        st = statements.parse(msg.xml.encode())
+        self.assertEqual((st.account, st.currency, st.servicer_bic), ("DEUT-VOSTRO-1", "USD", "MAROBIBI"))
+        self.assertEqual((st.balance("OPBD"), st.balance("CLBD")), (Decimal("0"), Decimal("-250.00")))
+        e = st.entries[0]
+        self.assertEqual((e.amount, e.credit, e.uetr, e.end_to_end_id), (Decimal("250.00"), False, payment.uetr,
+                                                                         "INV-2026-77"))
+        self.assertEqual(e.bank_code, "PMNT/ICDT/XBCT")
+        self.assertTrue(AuditEvent.objects.filter(action="swift_message_queued", reference=msg.reference).exists())
+
+    def test_vostro_statement_refused_when_gl_is_shared(self):
+        CorrespondentAccount.objects.create(kind="vostro", bic="BNPAFRPP", bank_name="BNP", currency="USD",
+                                            account_number="BNP-1", gl_code="2041", created_by=self.head_ops)
+        today = timezone.localdate()
+        with self.assertRaises(services.PaymentError):
+            services.vostro_movements(self.vostro, today, today)
+        with self.assertRaises(services.PaymentError):
+            services.vostro_movements(self.nostro, today, today)
+
+    def test_only_reconcilers_send_vostro_statements(self):
+        self.login(self.dealer)
+        self.assertEqual(self.client.get(reverse("payments:vostro_statement")).status_code, 403)
+
+    def test_notice_to_receive_out(self):
+        self.login(self.officer)
+        self.assertEqual(self.client.get(reverse("payments:notice")).status_code, 403)
+        self.login(self.dealer)
+        value_date = timezone.localdate() + timedelta(days=1)
+        with self.captureOnCommitCallbacks(execute=True):
+            self.client.post(reverse("payments:notice"), {
+                "nostro": self.nostro.pk, "amount": "100000.00", "value_date": value_date.isoformat(),
+                "debtor_agent_bic": "bnpafrpp", "uetr": "", "info": "FX deal 2026-117"})
+        msg = SwiftMessage.objects.get(msg_type="camt.057")
+        self.assertEqual(msg.counterparty_bic, "CITIUS33")
+        n = notice.parse(msg.xml.encode())
+        self.assertEqual((n.account, n.account_owner_bic, n.total), ("36001234", "MAROBIBI", Decimal("100000.00")))
+        self.assertEqual((n.items[0].debtor_agent_bic, n.items[0].expected_value_date, n.items[0].info),
+                         ("BNPAFRPP", value_date, "FX deal 2026-117"))
+        with self.assertRaises(services.PaymentError):
+            services.send_notice_to_receive(user=self.dealer, correspondent=self.vostro, amount=Decimal("1"),
+                                            value_date=value_date, debtor_agent_bic="BNPAFRPP")
+
+    def test_notice_to_receive_in(self):
+        self.upload(camt057())
+        msg = SwiftMessage.objects.get(msg_type="camt.057")
+        self.assertEqual((msg.status, msg.counterparty_bic), (SwiftMessage.Status.NEEDS_ACTION, "DEUTDEFF"))
+        payment = self.credit_incoming()
+        self.upload(camt057(uetr=payment.uetr, msg_id="DEUT-057-2", amount="250.00"))
+        linked = SwiftMessage.objects.get(message_id="DEUT-057-2")
+        self.assertEqual((linked.status, linked.payment), (SwiftMessage.Status.PROCESSED, payment))
+        title, sections = iso.translate_any(camt057())
+        self.assertEqual(title.split(".")[0:2], ["camt", "057"])
+        self.assertIn("5,000.00 USD", str(sections))
+
+    def test_intraday_report_is_kept_for_information(self):
+        self.upload(camt052())
+        msg = SwiftMessage.objects.get(msg_type="camt.052")
+        self.assertEqual(msg.status, SwiftMessage.Status.PROCESSED)
+        self.assertIn("intraday", msg.summary)
+        self.assertFalse(StatementEntry.objects.exists())
+        self.assertIn("Intraday", str(iso.translate_any(camt052())[1]))

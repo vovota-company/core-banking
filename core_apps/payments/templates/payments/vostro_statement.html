@@ -1,0 +1,24 @@
+{% extends "portal/base.html" %}{% load portal_tags %}
+{% block title %}Vostro statement{% endblock %}
+{% block content %}
+<h1>Vostro statement (camt.053)</h1>
+<p class="sub">Statement of an account another bank holds with us, built from our ledger. Credit = money we now owe them, debit = money we paid out on their behalf. Check the preview, then send it to their SWIFT address.</p>
+<div class="card" style="max-width:760px"><form method="get">{% include "portal/_form_fields.html" %}
+<button class="btn secondary" type="submit">{% icon "search" 16 %} Preview</button></form></div>
+{% if preview %}
+<div class="card">
+  <h2>{{ preview.corr }} · account {{ preview.corr.account_number }}</h2>
+  <p>Opening balance: <strong>{{ preview.opening|floatformat:2 }} {{ preview.corr.currency }}</strong></p>
+  <table><thead><tr><th>Date</th><th>Journal</th><th>Description</th><th class="num">Debit</th><th class="num">Credit</th></tr></thead><tbody>
+  {% for l in preview.lines %}<tr><td>{{ l.journal.posting_date }}</td><td>{{ l.journal.reference }}</td><td>{{ l.memo|default:l.journal.description }}</td>
+  <td class="num">{% if l.debit %}{{ l.debit|floatformat:2 }}{% endif %}</td><td class="num">{% if l.credit %}{{ l.credit|floatformat:2 }}{% endif %}</td></tr>
+  {% empty %}<tr><td colspan="5">No movements in this period.</td></tr>{% endfor %}
+  </tbody></table>
+  <p>Closing balance: <strong>{{ preview.closing|floatformat:2 }} {{ preview.corr.currency }}</strong> ({% if preview.closing < 0 %}they owe us{% else %}we owe them{% endif %})</p>
+  <form method="post" data-once>{% csrf_token %}
+    <input type="hidden" name="vostro" value="{{ preview.corr.pk }}"><input type="hidden" name="from_date" value="{{ form.cleaned_data.from_date|date:'Y-m-d' }}"><input type="hidden" name="to_date" value="{{ form.cleaned_data.to_date|date:'Y-m-d' }}">
+    <button class="btn" type="submit" name="action" value="send">{% icon "arrow-up" 16 %} Send camt.053 to {{ preview.corr.bic }}</button>
+  </form>
+</div>
+{% endif %}
+{% endblock %}

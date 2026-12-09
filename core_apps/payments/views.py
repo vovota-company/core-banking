@@ -25,8 +25,9 @@ from core_apps.portal.rbac import has_perm, require_perm
 
 from . import iso20022 as iso
 from . import services
-from .forms import (BankTransferForm, BookingForm, CorrespondentForm, CreditForm, DeclineForm, OutgoingPaymentForm,
-                    RecallForm, RefuseRecallForm, ReturnForm, TransmittedForm, XmlUploadForm)
+from .forms import (BankTransferForm, BookingForm, CorrespondentForm, CreditForm, DeclineForm, NoticeToReceiveForm,
+                    OutgoingPaymentForm, RecallForm, RefuseRecallForm, ReturnForm, TransmittedForm, VostroStatementForm,
+                    XmlUploadForm)
 from .models import CorrespondentAccount, Payment, StatementEntry, SwiftMessage
 
 S = Payment.Status
@@ -448,6 +449,42 @@ def new_bank_transfer(request):
                                       f"({payment.approval_reference}).")
             return redirect("payments:detail", reference=payment.reference)
     return render(request, "payments/bank_transfer.html", {"form": form})
+
+
+@require_perm("payments.bank_transfer")
+def notice_to_receive(request):
+    form = NoticeToReceiveForm(request.POST or None)
+    if request.method == "POST" and form.is_valid():
+        d = form.cleaned_data
+        try:
+            msg = services.send_notice_to_receive(
+                user=request.user, correspondent=d["nostro"], amount=d["amount"], value_date=d["value_date"],
+                debtor_agent_bic=d["debtor_agent_bic"], uetr=d["uetr"], info=d["info"], request=request)
+        except BankingError as exc:
+            form.add_error(None, str(exc.detail))
+        else:
+            messages.success(request, f"camt.057 {msg.reference} is in the SWIFT outbox.")
+            return redirect("payments:message", reference=msg.reference)
+    return render(request, "payments/notice.html", {"form": form})
+
+
+@require_perm("payments.reconcile")
+def vostro_statement(request):
+    form = VostroStatementForm(request.POST or request.GET or None)
+    preview = None
+    if form.is_bound and form.is_valid():
+        d = form.cleaned_data
+        try:
+            if request.method == "POST" and request.POST.get("action") == "send":
+                msg = services.send_vostro_statement(user=request.user, correspondent=d["vostro"],
+                                                     from_date=d["from_date"], to_date=d["to_date"], request=request)
+                messages.success(request, f"camt.053 {msg.reference} is in the SWIFT outbox.")
+                return redirect("payments:message", reference=msg.reference)
+            opening, lines, closing = services.vostro_movements(d["vostro"], d["from_date"], d["to_date"])
+            preview = {"opening": opening, "lines": lines, "closing": closing, "corr": d["vostro"]}
+        except BankingError as exc:
+            form.add_error(None, str(exc.detail))
+    return render(request, "payments/vostro_statement.html", {"form": form, "preview": preview})
 
 
 @require_perm("payments.view", "payments.correspondents")
