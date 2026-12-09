@@ -19,6 +19,10 @@ class Transaction(TimeStampedModel):
         TRANSFER = "transfer", "Transfer"
         PAYMENT_OUT = "payment_out", "Outgoing payment (SWIFT)"
         PAYMENT_IN = "payment_in", "Incoming payment (SWIFT)"
+        LOAN_DISBURSEMENT = "loan_disb", "Loan disbursement"
+        LOAN_REPAYMENT = "loan_repay", "Loan repayment"
+        FEE = "fee", "Bank charge"
+        INTEREST = "interest", "Interest paid to you"
 
     class Status(models.TextChoices):
         COMPLETED = "completed", "Completed"
@@ -28,6 +32,7 @@ class Transaction(TimeStampedModel):
         ONLINE = "online", "Mobile banking"
         TELLER = "teller", "Teller counter"
         SWIFT = "swift", "SWIFT (ISO 20022)"
+        BANK = "bank", "Bank (loans, charges, interest)"
 
     reference = models.CharField(max_length=19, unique=True, default=generate_reference, editable=False)
     transaction_type = models.CharField(max_length=12, choices=Type.choices)
@@ -59,6 +64,9 @@ class Transaction(TimeStampedModel):
         constraints = [
             models.CheckConstraint(condition=Q(amount__gt=0), name="transaction_amount_positive"),
         ]
+
+    CREDIT_TYPES = ("deposit", "payment_in", "loan_disb", "interest")   # money into `account`
+    DEBIT_TYPES = ("withdrawal", "payment_out", "loan_repay", "fee")     # money out of `account`
 
     def __str__(self) -> str:
         return f"{self.reference} {self.transaction_type} {self.amount} {self.currency}"

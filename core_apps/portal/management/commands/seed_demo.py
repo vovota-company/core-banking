@@ -17,7 +17,7 @@ from core_apps.users.models import Branch, User
 
 DEMO_PASSWORD = "Demo!Passw0rd#2026"
 ROLES = ["teller", "head_teller", "customer_service", "kyc_analyst", "compliance_officer", "mlro", "branch_manager",
-         "head_operations", "payments_officer", "treasury_dealer", "credit_officer", "finance_officer", "cfo",
+         "head_operations", "payments_officer", "treasury_dealer", "credit_officer", "credit_manager", "finance_officer", "cfo",
          "risk_officer", "internal_auditor", "ceo", "system_admin", "security_admin"]
 
 
@@ -69,6 +69,17 @@ class Command(BaseCommand):
             txn.deposit(account_id=acct.pk, amount=Decimal("1000.00"), actor=teller, description="Opening deposit",
                         channel=Transaction.Channel.TELLER)
             assert mobile.mobile_accounts.filter(pk=acct.pk).exists()
+        from core_apps.lending.models import LoanProduct
+
+        if not LoanProduct.objects.exists():
+            LoanProduct.objects.create(code="SME-USD", name="SME working capital", currency="USD", annual_rate=Decimal("14"),
+                                       min_amount=Decimal("500"), max_amount=Decimal("100000"), min_term=3, max_term=36,
+                                       fee_percent=Decimal("1"), penalty_rate=Decimal("24"),
+                                       created_by=User.objects.get(email="credit.manager@marov.test"))
+            LoanProduct.objects.create(code="SAL-USD", name="Salary loan", currency="USD", annual_rate=Decimal("16"),
+                                       method="declining", min_amount=Decimal("100"), max_amount=Decimal("20000"),
+                                       min_term=3, max_term=48, fee_percent=Decimal("1.5"), penalty_rate=Decimal("24"),
+                                       created_by=User.objects.get(email="credit.manager@marov.test"))
         self.stdout.write(self.style.SUCCESS(
             f"Demo data ready. Staff logins: <role>@marov.test (e.g. teller@marov.test) / password {DEMO_PASSWORD}. "
             f"Mobile logins: customer1@marov.test, customer2@marov.test / same password. "

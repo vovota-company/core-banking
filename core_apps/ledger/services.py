@@ -20,6 +20,7 @@ DEFAULT_CHART = [
     ("1020", "Settlement and clearing accounts", "asset", False),
     ("1030", "Nostro accounts", "asset", False),
     ("1500", "Loans and advances", "asset", False),
+    ("1510", "Interest receivable on loans", "asset", False),
     ("1990", "Suspense (assets)", "asset", False),
     ("2010", "Customer deposits", "liability", True),
     ("2020", "Interest payable", "liability", False),
@@ -31,6 +32,7 @@ DEFAULT_CHART = [
     ("4020", "Interest income", "income", False),
     ("5010", "Interest expense on deposits", "expense", False),
     ("5020", "Operating expenses", "expense", False),
+    ("5030", "Loan losses (write-offs and provisions)", "expense", False),
 ]
 
 

@@ -31,7 +31,7 @@ python manage.py runserver
 * Real installation: skip `seed_demo`; create the Django superuser with `python manage.py createsuperuser`
   (asks for email, names and password; nothing is stored in git); create the first administrator with
   `python manage.py create_staff you@bank.bi --role system_admin --branch HO`, then add staff from **Administration → Staff users**.
-* Tests: `python manage.py test core_apps` (186 tests).
+* Tests: `python manage.py test core_apps` (196 tests).
 
 ## How security works
 
@@ -171,6 +171,24 @@ The vault can never go below zero, a teller cannot return more than their till h
 `100x20, 50x10`) and must add up, and every step is audited. The till's expected cash includes cash from and to the
 vault. Demo login: `head.teller@marov.test`.
 
+## Lending
+
+Staff portal → **Lending** (`core_apps/lending`); customers see their loans and schedules at `GET /api/v1/loans/`.
+
+| Step | Who | Ledger |
+|---|---|---|
+| Loan products (rate, method, limits, fee, penalty rate) | Credit Manager (`lending.products`) | – |
+| Application: KYC must be verified, amount/term within the product, affordability check (repayments ≤ `LOAN_MAX_DTI`% of income unless justified) | Credit Officer (`lending.originate`) | – |
+| Credit approval | Credit Manager (`lending.approve`); from `LOAN_LARGE_AMOUNT` the CEO or CFO (`lending.approve_large`) | – |
+| Disbursement after the conditions are confirmed (contract, collateral) | Credit Officer requests, Head of Operations approves (`lending.disburse`) | Dr 1500 / Cr 2010, fee Dr 2010 / Cr 4010 |
+| Interest of an instalment when it falls due | automatic | Dr 1510 / Cr 4020 |
+| Repayment from the customer's account (penalty, interest, then principal, oldest first); early repayment recalculates the remaining instalments | Credit Officer (end-of-day batch collects automatically) | Dr 2010 / Cr 4020, 1510, 1500 |
+| Write-off (after `LOAN_WRITE_OFF_MIN_DPD` days past due) | Credit Officer requests, CEO or CFO approves | Dr 5030 / Cr 1500, 1510 |
+
+Schedules: equal instalments (annuity) or equal principal. Loans are classified by days past due: standard (0-30),
+watch (31-90), substandard (91-180), doubtful (181-360), loss (over 360). Demo logins: `credit.officer@marov.test`,
+`credit.manager@marov.test`.
+
 ## FRS coverage (Marov Bank Functional Requirements Specification)
 
 | FRS area | Status |
@@ -183,9 +201,10 @@ vault. Demo login: `head.teller@marov.test`.
 | General ledger (12) | Built – chart of accounts, journals, manual journal with approval, reversal, trial balance |
 | Audit (17) | Built – hash chain, verify, export |
 | Payments / ISO 20022 | Built – pacs.008, pacs.009 (core and COV), pacs.002, pacs.004, camt.056/029, camt.052/053/054/057, nostro reconciliation and vostro statements, sanctions screening, cut-offs. No live SWIFT link (outbox files), no local clearing (ACH/RTGS) |
+| Lending and credit | Built – products, applications with affordability check, tiered approval, disbursement with approval, schedules, repayments, arrears classification, write-off |
 | Mobile banking | Built – banker-linked accounts, full history incl. teller operations, transfers, cards. No cash in or out |
 
-**Not built** (outside this delivery): local clearing (ACH / RTGS), a live SWIFT connection, lending and credit workflows, treasury and FX,
+**Not built** (outside this delivery): local clearing (ACH / RTGS), a live SWIFT connection, treasury and FX,
 bank reconciliation and EOD batch, corporate accounts and mandates, risk register, regulatory reporting
 packs. Treat this as a secure base to extend, not a complete bank.
 

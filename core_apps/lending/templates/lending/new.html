@@ -1,0 +1,10 @@
+{% extends "portal/base.html" %}{% load portal_tags %}
+{% block title %}New loan application{% endblock %}
+{% block content %}
+<h1>New loan application</h1>
+<p class="sub">The customer's KYC must be verified. The application goes to the Credit Manager (or the CEO / CFO for large loans); after approval you confirm the conditions and the Head of Operations approves the disbursement.</p>
+{% if preview %}<div class="card"><h2>Assessment</h2><p>First instalment <b>{{ preview.instalment|floatformat:2 }}</b> · repayments take <b>{{ preview.dti }}%</b> of income · total interest {{ preview.total_interest|floatformat:2 }} · fee {{ preview.fee|floatformat:2 }}</p></div>{% endif %}
+<div class="card" style="max-width:760px"><form method="post" data-once>{% csrf_token %}{% include "portal/_form_fields.html" %}
+<button class="btn secondary" type="submit" name="action" value="preview">{% icon "search" 16 %} Calculate</button>
+<button class="btn" type="submit" name="action" value="submit">{% icon "check" 16 %} Submit for approval</button></form></div>
+{% endblock %}

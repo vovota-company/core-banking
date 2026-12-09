@@ -1,0 +1,10 @@
+{% extends "portal/base.html" %}{% load portal_tags %}
+{% block title %}Loan portfolio{% endblock %}
+{% block content %}
+<h1>Loan portfolio</h1>
+<p class="sub">Active loans by classification (days past due). {{ pending }} application(s) in progress.</p>
+<div class="card"><table><tr><th>Currency</th><th>Classification</th><th class="num">Loans</th><th class="num">Outstanding principal</th></tr>
+{% for r in rows %}<tr><td>{{ r.currency }}</td><td>{{ r.classification|title }}</td><td class="num">{{ r.n }}</td><td class="num">{{ r.outstanding|floatformat:2 }}</td></tr>{% empty %}<tr><td colspan="4" class="empty">No active loans.</td></tr>{% endfor %}</table></div>
+<div class="card"><h2>Overdue loans</h2><table><tr><th>Loan</th><th>Customer</th><th class="num">Outstanding</th><th class="num">Days past due</th><th>Classification</th></tr>
+{% for l in overdue %}<tr><td><a href="{% url 'lending:detail' reference=l.reference %}">{{ l.reference }}</a></td><td>{{ l.customer.full_name }}</td><td class="num">{{ l.outstanding_principal|floatformat:2 }} {{ l.currency }}</td><td class="num">{{ l.days_past_due }}</td><td>{{ l.get_classification_display }}</td></tr>{% empty %}<tr><td colspan="5" class="empty">No overdue loans.</td></tr>{% endfor %}</table></div>
+{% endblock %}

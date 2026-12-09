@@ -234,3 +234,45 @@ def swift_credit(
     post_customer_transaction(txn, approved_by=approved_by, counter_gl=counter_gl)
     _flag_if_suspicious(txn, actor, ip)
     return txn
+
+
+@db_transaction.atomic
+def bank_posting(
+    *, account_id, amount: Decimal, txn_type: str, actor, description: str = "", counter_lines=None, approved_by=None,
+) -> Transaction:
+    """A bank-initiated posting on a customer account (loan disbursement or repayment, charge, interest).
+
+    `counter_lines`: [(gl_code, amount, memo)] for the other side; they must add up to `amount`. The customer
+    deposits line (2010) is added automatically on the right side.
+    """
+    from core_apps.ledger.services import DEPOSITS, post_journal
+
+    _require_bank_staff(actor)
+    amount = Decimal(amount)
+    if amount <= 0:
+        raise BankingError("The amount must be greater than zero.")
+    credit = txn_type in Transaction.CREDIT_TYPES
+    if not credit and txn_type not in Transaction.DEBIT_TYPES:
+        raise BankingError(f"Unknown posting type {txn_type}.")
+    counter_lines = [(gl, Decimal(a), memo) for gl, a, memo in (counter_lines or []) if Decimal(a) > 0]
+    if sum(a for _, a, _ in counter_lines) != amount:
+        raise BankingError("The ledger lines do not add up to the amount.")
+    account = _lock_accounts(account_id)[account_id]
+    _require_active(account)
+    if not credit and account.balance < amount:
+        raise InsufficientFunds()
+    account.balance += amount if credit else -amount
+    _save(account)
+    txn = Transaction.objects.create(
+        transaction_type=txn_type, amount=amount, currency=account.currency, account=account,
+        balance_after=account.balance, description=description[:255], created_by=actor,
+        channel=Transaction.Channel.BANK, branch=getattr(actor, "branch", None),
+    )
+    if credit:  # Dr counter accounts / Cr customer deposits
+        lines = [(gl, a, 0, memo[:120]) for gl, a, memo in counter_lines] + [(DEPOSITS, 0, amount, account.account_number)]
+    else:       # Dr customer deposits / Cr counter accounts
+        lines = [(DEPOSITS, amount, 0, account.account_number)] + [(gl, 0, a, memo[:120]) for gl, a, memo in counter_lines]
+    post_journal(source=txn_type, description=f"{txn.get_transaction_type_display()} {txn.reference} {description}"[:255],
+                 currency=txn.currency, lines=lines, created_by=actor, approved_by=approved_by,
+                 source_ref=txn.reference)
+    return txn
