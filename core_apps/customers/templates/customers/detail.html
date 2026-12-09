@@ -1,7 +1,7 @@
 {% extends "portal/base.html" %}{% load portal_tags %}
 {% block title %}{{ customer.full_name }}{% endblock %}
 {% block content %}
-<h1>{{ customer.full_name|default:customer.email }}</h1><p class="sub"><span class="mono">{{ customer.cif_number }}</span> · {{ customer.email }} · {{ customer.phone_number|default:"no phone" }}</p>
+<h1>{{ customer.full_name|default:customer.email }}</h1><p class="sub"><span class="mono">{{ customer.cif_number }}</span> · {{ customer.email }} · {{ customer.phone_number|default:"no phone" }}{% if customer.is_company %} · company, reg. {{ customer.registration_number }}{% if customer.tax_id %} · NIF {{ customer.tax_id }}{% endif %} · represented by {{ customer.first_name }} {{ customer.last_name }}{% endif %}</p>
 <div class="grid">
 <div class="card"><h2>KYC</h2>
 {% for c in cases %}<div style="margin-bottom:12px"><a class="mono" href="{% if request.user|can_any:'kyc.review,kyc.approve,customers.capture' %}{% url 'customers:kyc_detail' reference=c.reference %}{% else %}#{% endif %}">{{ c.reference }}</a>
@@ -21,7 +21,7 @@
   {% if request.user|can:"accounts.link_mobile" and a.status != "closed" %}<form method="post" action="{% url 'customers:mobile_link' pk=a.pk %}" class="row" style="margin-top:6px">{% csrf_token %}<input type="email" name="email" value="{{ customer.email }}" required style="max-width:220px"><button class="btn sm" type="submit">Link mobile login</button></form>
   <small>The customer registers in the app with {{ customer.email }}, verifies it, then you link it here.</small>{% endif %}
 {% endif %}</td>
-<td>{% if request.user|can:"accounts.restrict_request" %}<a class="btn secondary sm" href="{% url 'customers:account_status' pk=a.pk %}">Status</a>{% endif %}</td></tr>
+<td>{% if request.user|can:"accounts.restrict_request" %}<a class="btn secondary sm" href="{% url 'customers:account_status' pk=a.pk %}">Status</a>{% endif %} {% if request.user|can_any:"mandates.capture,accounts.view" %}<a class="btn secondary sm" href="{% url 'mandates:account' pk=a.pk %}">Mandate</a>{% endif %}</td></tr>
 {% empty %}<tr><td colspan="6" class="empty">No accounts.</td></tr>{% endfor %}</table></div>{% endif %}
 </div>
 {% endblock %}

@@ -11,6 +11,8 @@ from core_apps.common.exceptions import BankingError
 from core_apps.common.permissions import IsMobileCustomer
 from core_apps.transactions.models import Transaction
 
+from core_apps.mandates import services as mandates
+
 from . import services
 
 
@@ -60,6 +62,10 @@ class ConvertView(APIView):
         s.is_valid(raise_exception=True)
         d = s.validated_data
         src, dst = _own(request.user, d["from_account"]), _own(request.user, d["to_account"])
+        try:
+            mandates.check_mobile(src, d["amount"], request.user)
+        except BankingError as exc:
+            return Response({"detail": str(exc.detail)}, status=status.HTTP_400_BAD_REQUEST)
         deal = services.convert(actor=request.user, from_account=src, to_account=dst, amount=d["amount"],
                                 channel=Transaction.Channel.ONLINE, expected_buy_amount=d.get("expected_amount"),
                                 request=request)

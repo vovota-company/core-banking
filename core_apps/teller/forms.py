@@ -23,6 +23,9 @@ class CounterForm(forms.Form):
     )
     id_verified = forms.BooleanField(label="I have verified the customer's identity", error_messages={
         "required": "Identity verification must be confirmed."})
+    signed_by = forms.CharField(
+        max_length=40, required=False, label="Signed by (mandate codes)",
+        help_text="For accounts with a signing mandate: the codes of the signatories on the slip, e.g. S1,S3.")
     form_token = forms.CharField(widget=forms.HiddenInput)
 
     id_ref_always = True  # subclasses may relax this for small deposits
@@ -42,20 +45,23 @@ class CounterForm(forms.Form):
 
 class CashForm(CounterForm):
     account_number = forms.CharField(max_length=10, validators=[account_number_validator])
-    field_order = ["account_number", "amount", "narration", "customer_id_ref", "id_verified", "form_token"]
+    field_order = ["account_number", "amount", "narration", "customer_id_ref", "signed_by", "id_verified",
+                   "form_token"]
 
     def __init__(self, *args, kind="deposit", **kwargs):
         super().__init__(*args, **kwargs)
         self.kind = kind
         # Withdrawals always need an ID; small deposits do not.
         self.id_ref_always = kind == "withdraw"
+        if kind != "withdraw":
+            del self.fields["signed_by"]
 
 
 class TransferForm(CounterForm):
     from_account = forms.CharField(max_length=10, validators=[account_number_validator], label="From account")
     to_account = forms.CharField(max_length=10, validators=[account_number_validator], label="To account")
-    field_order = ["from_account", "to_account", "amount", "narration", "customer_id_ref", "id_verified",
-                   "form_token"]
+    field_order = ["from_account", "to_account", "amount", "narration", "customer_id_ref", "signed_by",
+                   "id_verified", "form_token"]
 
     def clean(self):
         cleaned = super().clean()

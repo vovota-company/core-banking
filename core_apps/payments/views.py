@@ -20,6 +20,7 @@ from django.urls import reverse
 from django.views.decorators.http import require_POST
 
 from core_apps.common.exceptions import BankingError
+from core_apps.mandates import services as mandates
 from core_apps.portal.audit import audit
 from core_apps.portal.rbac import has_perm, require_perm
 
@@ -180,6 +181,10 @@ def new_outgoing(request):
     if request.method == "POST" and form.is_valid():
         d = form.cleaned_data
         try:
+            note = mandates.check(form.account, d["amount"], d["signed_by"])
+            if note:
+                audit(request, "mandate_checked", object_type="account", object_id=str(form.account.pk),
+                      reference=form.account.account_number, detail=note[:255])
             payment = services.prepare_outgoing(
                 maker=request.user, account=form.account, amount=d["amount"], creditor_name=d["creditor_name"],
                 creditor_account=d["creditor_account"], creditor_bic=d["creditor_bic"],
@@ -190,6 +195,8 @@ def new_outgoing(request):
                 correspondent=d["nostro"], allow_duplicate=d["confirm_not_duplicate"], request=request)
         except services.DuplicateSuspected as exc:
             form.add_error("confirm_not_duplicate", str(exc.detail))
+        except mandates.MandateError as exc:
+            form.add_error("signed_by", str(exc.detail))
         except BankingError as exc:
             form.add_error(None, str(exc.detail))
         else:

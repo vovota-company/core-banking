@@ -31,7 +31,15 @@ class Customer(TimeStampedModel):
     mobile login to a bank account, and only when the login's email equals `Customer.email` captured here.
     """
 
+    class Kind(models.TextChoices):
+        INDIVIDUAL = "individual", "Individual"
+        COMPANY = "company", "Company / organisation"
+
     cif_number = models.CharField(max_length=12, unique=True, default=new_cif, editable=False)
+    kind = models.CharField(max_length=10, choices=Kind.choices, default=Kind.INDIVIDUAL)
+    company_name = models.CharField(max_length=140, blank=True, help_text="Registered name (companies)")
+    registration_number = models.CharField(max_length=60, blank=True, help_text="Trade register number (companies)")
+    tax_id = models.CharField(max_length=40, blank=True, help_text="Tax identification number (NIF)")
     first_name = models.CharField(max_length=60)
     last_name = models.CharField(max_length=60)
     email = models.EmailField(help_text="Captured at onboarding; a mobile login must use exactly this address.")
@@ -56,7 +64,13 @@ class Customer(TimeStampedModel):
 
     @property
     def full_name(self) -> str:
+        if self.kind == self.Kind.COMPANY and self.company_name:
+            return self.company_name
         return f"{self.first_name} {self.last_name}".strip()
+
+    @property
+    def is_company(self) -> bool:
+        return self.kind == self.Kind.COMPANY
 
     @property
     def latest_kyc(self):
