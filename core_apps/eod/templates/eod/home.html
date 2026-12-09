@@ -1,0 +1,16 @@
+{% extends "portal/base.html" %}{% load portal_tags %}
+{% block title %}End of day{% endblock %}
+{% block content %}
+<h1>End of day</h1>
+<p class="sub">Closes the business day: checks that tills are closed and the books balance, then collects loan instalments, books penalties and arrears, accrues deposit interest (paid on the last day of the month), revalues FX positions and keeps a trial balance snapshot. Days close in order; if a step fails nothing of that day is kept. A scheduled task can run <code>python manage.py run_eod --user &lt;email&gt;</code> every night.</p>
+<div class="card" style="max-width:760px"><h2>Next day to close: {{ day }}</h2>
+{% if future %}<p>{{ day }} has not started yet.</p>{% else %}
+{% for p in problems %}<div class="alert error">{{ p }}</div>{% endfor %}
+{% for w in warnings %}<div class="alert warning">{{ w }}</div>{% endfor %}
+{% if not problems %}<p>All checks pass.</p>{% endif %}
+{% if can_run %}<form method="post" data-once>{% csrf_token %}<input type="hidden" name="day" value="{{ day|date:'Y-m-d' }}"><button class="btn" type="submit" {% if problems %}disabled{% endif %}>{% icon "check" 16 %} Close {{ day }}</button></form>{% endif %}
+{% endif %}</div>
+<div class="card"><h2>Runs</h2><table><tr><th>Date</th><th>Status</th><th>Run by</th><th>Finished</th><th>Result</th></tr>
+{% for r in runs %}<tr><td><a href="{% url 'eod:detail' day=r.date|date:'Y-m-d' %}">{{ r.date }}</a></td><td><span class="pill {% if r.status == 'closed' %}completed{% else %}rejected{% endif %}">{{ r.get_status_display }}</span></td><td>{{ r.run_by.email }}</td><td>{{ r.finished_at|date:"Y-m-d H:i" }}</td><td>{{ r.error|default:""|truncatechars:120 }}</td></tr>
+{% empty %}<tr><td colspan="5" class="empty">No day has been closed yet.</td></tr>{% endfor %}</table></div>
+{% endblock %}

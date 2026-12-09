@@ -54,6 +54,7 @@ LOCAL_APPS = [
     "core_apps.vault",
     "core_apps.lending",
     "core_apps.treasury",
+    "core_apps.eod",
 ]
 INSTALLED_APPS = DJANGO_APPS + THIRD_PARTY_APPS + LOCAL_APPS
 
@@ -253,3 +254,7 @@ MOBILE_FX_LIMIT = os.environ.get("MOBILE_FX_LIMIT", "10000000")       # base equ
 FX_RATE_MAX_MOVE = os.environ.get("FX_RATE_MAX_MOVE", "5")             # % move allowed without approval
 FX_POSITION_LIMITS = {k.strip().upper(): Decimal(v) for k, v in (
     p.split(":") for p in os.environ.get("FX_POSITION_LIMITS", "USD:500000,EUR:300000").split(",") if ":" in p)}
+
+# End of day: yearly deposit interest by account type and currency, and withholding tax on it.
+DEPOSIT_INTEREST_RATES = os.environ.get("DEPOSIT_INTEREST_RATES", "savings:BIF:4,savings:USD:1.5,savings:EUR:0.5")
+DEPOSIT_INTEREST_WHT_PERCENT = os.environ.get("DEPOSIT_INTEREST_WHT_PERCENT", "0")

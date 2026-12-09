@@ -1,0 +1,10 @@
+{% extends "portal/base.html" %}{% load portal_tags %}
+{% block title %}End of day {{ bd.date }}{% endblock %}
+{% block content %}
+<h1>End of day {{ bd.date }} <span class="pill {% if bd.status == 'closed' %}completed{% else %}rejected{% endif %}">{{ bd.get_status_display }}</span></h1>
+<p class="sub">Run by {{ bd.run_by.email }}, {{ bd.started_at|date:"Y-m-d H:i" }} to {{ bd.finished_at|date:"H:i" }}.</p>
+{% if bd.error %}<div class="alert error">{{ bd.error }}</div>{% endif %}
+{% for w in bd.warnings %}<div class="alert warning">{{ w }}</div>{% endfor %}
+<div class="card"><h2>Steps</h2><table>{% for s in bd.steps %}<tr><th>{{ s.step }}</th><td><code>{{ s.result }}</code></td></tr>{% empty %}<tr><td class="empty">No step ran.</td></tr>{% endfor %}</table></div>
+<div class="card"><h2>Trial balance at close</h2><table><tr><th>Currency</th><th class="num">Debits</th><th class="num">Credits</th></tr>{% for cur, t in bd.trial_balance.items %}<tr><td>{{ cur }}</td><td class="num">{{ t.debit }}</td><td class="num">{{ t.credit }}</td></tr>{% endfor %}</table></div>
+{% endblock %}

@@ -32,6 +32,7 @@ MENU = [
     ("Treasury & FX", "Rates and positions", "treasury:home", "banknote", ("treasury.view", "fx.rates")),
     ("Treasury & FX", "Interbank FX deal", "treasury:interbank", "landmark", ("treasury.deal",)),
     ("Treasury & FX", "FX deals", "treasury:deals", "file-text", ("treasury.view",)),
+    ("Operations", "End of day", "eod:home", "clipboard", ("eod.view", "eod.run")),
     ("Payments", "SWIFT payments", "payments:list", "transfer", ("payments.view",)),
     ("Payments", "New outgoing payment", "payments:new", "arrow-up", ("payments.initiate",)),
     ("Payments", "New bank transfer", "payments:bank_transfer", "landmark", ("payments.bank_transfer",)),

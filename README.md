@@ -31,7 +31,7 @@ python manage.py runserver
 * Real installation: skip `seed_demo`; create the Django superuser with `python manage.py createsuperuser`
   (asks for email, names and password; nothing is stored in git); create the first administrator with
   `python manage.py create_staff you@bank.bi --role system_admin --branch HO`, then add staff from **Administration → Staff users**.
-* Tests: `python manage.py test core_apps` (204 tests).
+* Tests: `python manage.py test core_apps` (210 tests).
 
 ## How security works
 
@@ -205,6 +205,23 @@ Staff portal → **Treasury & FX** (`core_apps/treasury`); mobile: `GET /api/v1/
 * **Ledger**: every leg at the mid rate on 1600 (currency position) and 1601 (base equivalent), the spread straight to
   4030; the end-of-day batch revalues positions to 4031.
 
+## End of day
+
+Staff portal → **Operations → End of day** (`core_apps/eod`), run by the Head of Operations (`eod.run`), or nightly:
+`python manage.py run_eod --user <head-of-operations email>` (cron / Windows Task Scheduler; closes every missing day
+up to yesterday, in order).
+
+1. **Checks** (the day is not closed if one fails): all tills closed, no cash waiting between vault and tills, ledger
+   balanced in every currency, customer balances equal to GL 2010. Pending approvals and unsent SWIFT files are warnings.
+2. **Loans**: interest of instalments due, automatic collection from the repayment account, penalty for the day,
+   days past due and classification.
+3. **Deposit interest**: daily accrual on the end-of-day balance (`DEPOSIT_INTEREST_RATES`, e.g.
+   `savings:BIF:4,savings:USD:1.5`), Dr 5010 / Cr 2020; on the last day of the month it is paid to the accounts, less
+   `DEPOSIT_INTEREST_WHT_PERCENT` withholding tax (Cr 2030).
+4. **FX revaluation** of open positions (4031).
+5. **Trial balance snapshot** kept with the day. Each day runs in one database transaction: if a step fails, nothing
+   of that day is kept and the error is shown.
+
 ## FRS coverage (Marov Bank Functional Requirements Specification)
 
 | FRS area | Status |
@@ -219,10 +236,11 @@ Staff portal → **Treasury & FX** (`core_apps/treasury`); mobile: `GET /api/v1/
 | Payments / ISO 20022 | Built – pacs.008, pacs.009 (core and COV), pacs.002, pacs.004, camt.056/029, camt.052/053/054/057, nostro reconciliation and vostro statements, sanctions screening, cut-offs. No live SWIFT link (outbox files), no local clearing (ACH/RTGS) |
 | Lending and credit | Built – products, applications with affordability check, tiered approval, disbursement with approval, schedules, repayments, arrears classification, write-off |
 | FX and treasury | Built – rate sheet with approval of large moves, customer exchange (counter and mobile), interbank deals, positions, limits, revaluation |
+| End of day | Built – blocking checks, loan collection and arrears, deposit interest accrual and payment with tax, FX revaluation, trial balance snapshot, nightly command |
 | Mobile banking | Built – banker-linked accounts, full history incl. teller operations, transfers, cards. No cash in or out |
 
 **Not built** (outside this delivery): local clearing (ACH / RTGS), a live SWIFT connection, money-market and securities treasury,
-bank reconciliation and EOD batch, corporate accounts and mandates, risk register, regulatory reporting
+corporate accounts and mandates, risk register, regulatory reporting
 packs. Treat this as a secure base to extend, not a complete bank.
 
 ## Layout
