@@ -17,6 +17,7 @@ urlpatterns = [
     path("staff/aml/", include("core_apps.aml.urls")),
     path("staff/ledger/", include("core_apps.ledger.urls")),
     path("staff/payments/", include("core_apps.payments.urls")),
+    path("staff/vault/", include("core_apps.vault.urls")),
     path("teller/", include("core_apps.teller.teller_urls")),
     path("api/v1/auth/", include("core_apps.users.urls")),
     path("api/v1/accounts/", include("core_apps.accounts.urls")),

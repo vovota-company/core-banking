@@ -151,7 +151,11 @@ def till(request):
             messages.success(request, "Till closed." + (" The variance has been escalated to your branch manager."
                                                         if session.has_variance else " Cash balances."))
             return redirect("teller:till")
-    return render(request, "teller/till_close.html", {"session": session, "position": position, "form": form})
+    from core_apps.vault.forms import ReturnForm
+
+    return render(request, "teller/till_close.html", {
+        "session": session, "position": position, "form": form, "return_form": ReturnForm(),
+        "vault_pending": session.vault_movements.filter(status="pending").order_by("created_at")})
 
 
 @require_perm("teller.tills_review")

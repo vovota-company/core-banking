@@ -51,6 +51,7 @@ LOCAL_APPS = [
     "core_apps.aml",
     "core_apps.ledger",
     "core_apps.payments",
+    "core_apps.vault",
 ]
 INSTALLED_APPS = DJANGO_APPS + THIRD_PARTY_APPS + LOCAL_APPS
 

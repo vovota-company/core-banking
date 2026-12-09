@@ -16,6 +16,7 @@ NOSTRO = "1030"
 
 DEFAULT_CHART = [
     ("1010", "Cash in tills and vaults", "asset", True),
+    ("1011", "Cash in vaults", "asset", True),
     ("1020", "Settlement and clearing accounts", "asset", False),
     ("1030", "Nostro accounts", "asset", False),
     ("1500", "Loans and advances", "asset", False),

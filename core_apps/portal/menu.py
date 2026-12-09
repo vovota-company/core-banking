@@ -4,7 +4,7 @@ from django.urls import reverse
 
 from .rbac import has_any
 
-APPROVER_PERMS = ("teller.approve", "accounts.approve", "gl.journal_approve", "payments.approve")
+APPROVER_PERMS = ("teller.approve", "accounts.approve", "gl.journal_approve", "payments.approve", "vault.approve")
 
 # (section, label, url name, icon, any-of permissions)  - empty perms = every staff member
 MENU = [
@@ -21,6 +21,7 @@ MENU = [
     ("Branch & teller", "Transfer", "teller:transfer", "transfer", ("teller.transfer",)),
     ("Branch & teller", "Trace reference", "teller:trace", "link", ("teller.session", "teller.journal_all")),
     ("Branch & teller", "Teller journal", "teller:journal", "file-text", ("teller.session", "teller.journal_all")),
+    ("Branch & teller", "Vault", "vault:home", "landmark", ("vault.view", "vault.operate")),
     ("Branch & teller", "Till review", "teller:till_review", "banknote", ("teller.tills_review",)),
     ("Payments", "SWIFT payments", "payments:list", "transfer", ("payments.view",)),
     ("Payments", "New outgoing payment", "payments:new", "arrow-up", ("payments.initiate",)),
