@@ -1,0 +1,35 @@
+{% extends "portal/base.html" %}{% load portal_tags %}
+{% block title %}{{ risk.reference }}{% endblock %}
+{% block content %}
+<style>.r-low{background:#d9f2e3}.r-medium{background:#fff1c2}.r-high{background:#ffd3b0}.r-critical{background:#f8b4b4}</style>
+<h1>{{ risk.title }}</h1>
+<p class="sub"><span class="mono">{{ risk.reference }}</span> · {{ risk.get_category_display }} · {{ risk.department }} · owner {{ risk.owner.email }} · {{ risk.get_status_display }}{% if risk.approval_reference and risk.status == "accept_pending" %} ({{ risk.approval_reference }}){% endif %}</p>
+<div class="card"><dl class="kv">
+<dt>What could happen</dt><dd>{{ risk.description|linebreaksbr }}</dd>
+{% if risk.cause %}<dt>Cause</dt><dd>{{ risk.cause|linebreaksbr }}</dd>{% endif %}
+{% if risk.consequence %}<dt>Consequence</dt><dd>{{ risk.consequence|linebreaksbr }}</dd>{% endif %}
+<dt>Inherent</dt><dd><span class="pill r-{{ risk.inherent_rating }}">{{ risk.inherent_score }} {{ risk.inherent_rating }}</span> (likelihood {{ risk.inherent_likelihood }} × impact {{ risk.inherent_impact }})</dd>
+<dt>Controls</dt><dd>{{ risk.controls|linebreaksbr }}</dd>
+<dt>Residual</dt><dd><span class="pill r-{{ risk.residual_rating }}">{{ risk.residual_score }} {{ risk.residual_rating }}</span> (likelihood {{ risk.residual_likelihood }} × impact {{ risk.residual_impact }}){% if risk.above_appetite %} · <b>above appetite</b>{% endif %}</dd>
+<dt>Next review</dt><dd>{{ risk.next_review }}</dd>
+{% if risk.acceptance_reason %}<dt>Acceptance reason</dt><dd>{{ risk.acceptance_reason }}</dd>{% endif %}
+</dl></div>
+
+<div class="card"><h2>Actions</h2><table><tr><th>Action</th><th>Owner</th><th>Due</th><th>Status</th><th></th></tr>
+{% for a in actions %}<tr><td>{{ a.description }}{% if a.completion_note %}<br><small>{{ a.completion_note }}</small>{% endif %}</td><td>{{ a.owner.email }}</td><td>{{ a.due_date }}{% if a.overdue %} <span class="pill rejected">overdue</span>{% endif %}</td><td>{{ a.get_status_display }}</td>
+<td>{% if a.status == "open" and a.owner_id == request.user.pk or a.status == "open" and can_manage %}<form method="post" action="{% url 'risk:act' reference=risk.reference %}" class="row" data-once>{% csrf_token %}<input type="hidden" name="action" value="complete_action"><input type="hidden" name="action_id" value="{{ a.pk }}"><input type="text" name="note" required placeholder="What was done" maxlength="500"><button class="btn sm" type="submit">Done</button>{% if can_manage %}<button class="btn secondary sm" name="cancel" value="1">Cancel</button>{% endif %}</form>{% endif %}</td></tr>
+{% empty %}<tr><td colspan="5" class="empty">No actions.</td></tr>{% endfor %}</table>
+{% if can_manage and risk.status != "closed" %}<h3>Add an action</h3><form method="post" action="{% url 'risk:act' reference=risk.reference %}" data-once>{% csrf_token %}<input type="hidden" name="action" value="add_action">{% with form=action_form %}{% include "portal/_form_fields.html" %}{% endwith %}<button class="btn" type="submit">Add action</button></form>{% endif %}</div>
+
+{% if can_manage and risk.status != "closed" and risk.status != "accept_pending" %}
+<div class="grid" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:16px">
+<div class="card"><h2>Re-score</h2><form method="post" action="{% url 'risk:act' reference=risk.reference %}" data-once>{% csrf_token %}<input type="hidden" name="action" value="reassess">{% with form=reassess_form %}{% include "portal/_form_fields.html" %}{% endwith %}<button class="btn" type="submit">Save assessment</button></form></div>
+<div class="card"><h2>Accept or close</h2>
+{% if risk.status != "accepted" %}<form method="post" action="{% url 'risk:act' reference=risk.reference %}" data-once>{% csrf_token %}<input type="hidden" name="action" value="accept"><label>Why the bank accepts this risk</label><textarea name="reason" rows="2" required></textarea><button class="btn secondary" type="submit">Accept the risk{% if risk.above_appetite %} (CEO approval){% endif %}</button></form>{% endif %}
+<form method="post" action="{% url 'risk:act' reference=risk.reference %}" style="margin-top:12px" data-once>{% csrf_token %}<input type="hidden" name="action" value="close"><label>Why the risk no longer exists</label><textarea name="reason" rows="2" required></textarea><button class="btn secondary" type="submit">Close the risk</button></form></div>
+</div>{% endif %}
+
+<div class="card"><h2>Assessment history</h2><table><tr><th>When</th><th>By</th><th>Inherent</th><th>Residual</th><th>Note</th></tr>
+{% for a in assessments %}<tr><td>{{ a.assessed_at|date:"Y-m-d H:i" }}</td><td>{{ a.assessed_by.email }}</td><td>{{ a.inherent_likelihood }} × {{ a.inherent_impact }}</td><td>{{ a.residual_likelihood }} × {{ a.residual_impact }}</td><td>{{ a.note }}</td></tr>{% endfor %}</table></div>
+{% if events %}<div class="card"><h2>Loss events linked</h2><ul>{% for e in events %}<li><a href="{% url 'risk:event' reference=e.reference %}">{{ e.reference }}</a> {{ e.occurred_on }} · {{ e.net_loss|floatformat:2 }} {{ e.currency }}</li>{% endfor %}</ul></div>{% endif %}
+{% endblock %}

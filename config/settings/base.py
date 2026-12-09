@@ -57,6 +57,7 @@ LOCAL_APPS = [
     "core_apps.eod",
     "core_apps.mandates",
     "core_apps.regreport",
+    "core_apps.risk",
 ]
 INSTALLED_APPS = DJANGO_APPS + THIRD_PARTY_APPS + LOCAL_APPS
 
@@ -276,3 +277,12 @@ REG_LARGE_EXPOSURE_PERCENT = Decimal(os.environ.get("REG_LARGE_EXPOSURE_PERCENT"
 REG_SINGLE_BORROWER_LIMIT_PERCENT = Decimal(os.environ.get("REG_SINGLE_BORROWER_LIMIT_PERCENT", "25"))
 REG_FX_OPEN_POSITION_LIMIT_PERCENT = Decimal(os.environ.get("REG_FX_OPEN_POSITION_LIMIT_PERCENT", "20"))
 REG_CASH_REPORT_THRESHOLD = Decimal(os.environ.get("REG_CASH_REPORT_THRESHOLD", "10000000"))  # base currency
+
+# Risk register: residual score (likelihood x impact, 1-25) above which accepting a risk needs the CEO.
+RISK_APPETITE_SCORE = int(os.environ.get("RISK_APPETITE_SCORE", "9"))
+# Key risk indicators: (amber from, red from). NPL and FX usage in %.
+RISK_KRI_THRESHOLDS = {
+    "till_variances": (3, 10), "failed_logins": (20, 50), "access_denied": (10, 30), "stale_approvals": (5, 20),
+    "aml_backlog": (1, 5), "npl_percent": (5, 10), "fx_limit_usage": (80, 100), "overdue_actions": (1, 5),
+    "loss_events": (3, 10),
+}

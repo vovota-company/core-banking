@@ -31,7 +31,7 @@ python manage.py runserver
 * Real installation: skip `seed_demo`; create the Django superuser with `python manage.py createsuperuser`
   (asks for email, names and password; nothing is stored in git); create the first administrator with
   `python manage.py create_staff you@bank.bi --role system_admin --branch HO`, then add staff from **Administration → Staff users**.
-* Tests: `python manage.py test core_apps` (231 tests).
+* Tests: `python manage.py test core_apps` (238 tests).
 
 ## How security works
 
@@ -264,6 +264,25 @@ A return waiting for approval or approved is frozen; download it as CSV or XML, 
 `REG_*` settings with placeholder defaults: **set them to the central bank's current rules** before relying on them, and
 map the CSV / XML to the regulator's own templates if it requires a specific layout.
 
+## Risk register
+
+Staff portal → **Oversight → Risk register** (`core_apps/risk`), kept by the Risk Officer (`risk.manage`), read by the
+CEO, CFO, Head of Operations and Internal Audit (`risk.view`).
+
+* **Risks** by category (operational, credit, market and FX, liquidity, compliance, IT and cyber, fraud, legal,
+  strategic, reputation), with an owner, the controls in place, and scores likelihood × impact (1 to 5 each) before
+  controls (inherent) and after (residual): low up to 4, medium 5-9, high 10-15, critical 16-25. Every re-scoring is
+  kept with its reason. Heat map of open risks.
+* **Actions** with an owner and due date; the owner finishes them with evidence. Overdue actions and risks due for
+  review are listed.
+* **Acceptance**: a risk within appetite (`RISK_APPETITE_SCORE`, residual score, default 9) is accepted by the risk
+  officer; above it, the CEO approves (approval kind `risk_acceptance`, `risk.approve`).
+* **Loss events and near misses**: most managers can report one (`risk.report_event`, menu "Report a loss event");
+  someone other than the reporter reviews it, gives the root cause and links it to a risk.
+* **Key risk indicators** read live from the system: till differences, failed staff sign-ins, access denied, stale
+  approvals, AML backlog, non-performing loans, FX limit usage, overdue risk actions, loss events. Thresholds in
+  `RISK_KRI_THRESHOLDS`.
+
 ## FRS coverage (Marov Bank Functional Requirements Specification)
 
 | FRS area | Status |
@@ -281,10 +300,10 @@ map the CSV / XML to the regulator's own templates if it requires a specific lay
 | End of day | Built – blocking checks, loan collection and arrears, deposit interest accrual and payment with tax, FX revaluation, trial balance snapshot, nightly command |
 | Corporate accounts and mandates | Built – company customers, versioned mandates with signatory groups and amount bands, approval, enforced at counter, SWIFT and mobile |
 | Regulatory reporting | Built – financial statements, prudential ratios, loan classification, deposits, FIU cash and STR returns, maker/checker, CSV/XML export, submission tracking. Regulator-specific templates to map |
+| Risk register | Built – risks with inherent and residual scores, history, heat map, actions, acceptance above appetite by the CEO, loss events, live key risk indicators |
 | Mobile banking | Built – banker-linked accounts, full history incl. teller operations, transfers, cards. No cash in or out |
 
-**Not built** (outside this delivery): local clearing (ACH / RTGS), a live SWIFT connection, money-market and securities treasury,
-risk register. Treat this as a secure base to extend, not a complete bank.
+**Not built** (outside this delivery): local clearing (ACH / RTGS), a live SWIFT connection, money-market and securities treasury. Treat this as a secure base to extend, not a complete bank.
 
 ## Layout
 

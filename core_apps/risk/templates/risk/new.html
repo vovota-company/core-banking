@@ -1,0 +1,7 @@
+{% extends "portal/base.html" %}{% load portal_tags %}
+{% block title %}Add a risk{% endblock %}
+{% block content %}
+<h1>Add a risk</h1>
+<p class="sub">Likelihood: 1 rare · 2 unlikely · 3 possible · 4 likely · 5 almost certain. Impact: 1 minor · 2 moderate · 3 major · 4 severe · 5 critical.</p>
+<div class="card" style="max-width:760px"><form method="post" data-once>{% csrf_token %}{% include "portal/_form_fields.html" %}<button class="btn" type="submit">{% icon "check" 16 %} Add to the register</button></form></div>
+{% endblock %}
