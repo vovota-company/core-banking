@@ -1,0 +1,11 @@
+{% extends "portal/base.html" %}{% load portal_tags %}
+{% block title %}Currency exchange{% endblock %}
+{% block content %}
+<h1>Currency exchange</h1>
+<p class="sub">Exchange between two accounts of the same customer at the published rates. Check the customer's ID. Large amounts go to Treasury for approval.</p>
+{% if quote %}<div class="card"><h2>Quote</h2><p>{{ quote.sell_amount|floatformat:2 }} {{ quote.sell_currency }} → <b>{{ quote.buy_amount|floatformat:2 }} {{ quote.buy_currency }}</b> ({{ quote.rate_text }})</p></div>{% endif %}
+<div class="card" style="max-width:640px"><form method="post" data-once>{% csrf_token %}{% include "portal/_form_fields.html" %}
+{% if quote %}<input type="hidden" name="expected" value="{{ quote.buy_amount }}">{% endif %}
+<button class="btn secondary" type="submit" name="action" value="quote">{% icon "search" 16 %} Quote</button>
+{% if quote %}<button class="btn" type="submit" name="action" value="execute">{% icon "check" 16 %} Exchange</button>{% endif %}</form></div>
+{% endblock %}

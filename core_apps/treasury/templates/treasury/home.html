@@ -1,0 +1,12 @@
+{% extends "portal/base.html" %}{% load portal_tags %}
+{% block title %}Rates and positions{% endblock %}
+{% block content %}
+<h1>Rates and positions</h1>
+<p class="sub">Rates are {{ base }} per 1 unit. A move of more than the daily limit waits for CFO approval. Open positions are revalued at the mid rate in the end-of-day batch.</p>
+<div class="card"><h2>Rates in force</h2><table><tr><th>Currency</th><th class="num">We buy</th><th class="num">Mid</th><th class="num">We sell</th><th>Published</th></tr>
+{% for r in rates %}<tr><td>{{ r.currency }}</td><td class="num">{{ r.buy|floatformat:4 }}</td><td class="num">{{ r.mid|floatformat:4 }}</td><td class="num">{{ r.sell|floatformat:4 }}</td><td>{{ r.created_at|date:"Y-m-d H:i" }} by {{ r.published_by.email }}</td></tr>{% empty %}<tr><td colspan="5" class="empty">No rates published.</td></tr>{% endfor %}</table></div>
+{% if pending_rates %}<div class="card"><h2>Waiting for approval</h2><table>{% for r in pending_rates %}<tr><td>{{ r.currency }}</td><td class="num">{{ r.mid|floatformat:4 }}</td><td>{{ r.published_by.email }}</td></tr>{% endfor %}</table></div>{% endif %}
+<div class="card"><h2>Open currency positions</h2><table><tr><th>Currency</th><th class="num">Position</th><th class="num">Cost ({{ base }})</th><th class="num">Value at mid</th><th class="num">Unrealised</th><th class="num">Limit</th><th class="num">Used</th></tr>
+{% for p in positions %}<tr><td>{{ p.currency }}</td><td class="num">{{ p.amount|floatformat:2 }}</td><td class="num">{{ p.base_cost|floatformat:2 }}</td><td class="num">{{ p.value|floatformat:2 }}</td><td class="num">{{ p.unrealised|floatformat:2 }}</td><td class="num">{{ p.limit|floatformat:0|default:"—" }}</td><td class="num">{% if p.usage %}{% if p.usage > 90 %}<span class="pill rejected">{{ p.usage }}%</span>{% else %}{{ p.usage }}%{% endif %}{% else %}—{% endif %}</td></tr>{% empty %}<tr><td colspan="7" class="empty">No open positions.</td></tr>{% endfor %}</table></div>
+{% if form %}<div class="card" style="max-width:560px"><h2>Publish a rate</h2><form method="post" data-once>{% csrf_token %}{% include "portal/_form_fields.html" %}<button class="btn" type="submit">Publish</button></form></div>{% endif %}
+{% endblock %}

@@ -31,7 +31,7 @@ python manage.py runserver
 * Real installation: skip `seed_demo`; create the Django superuser with `python manage.py createsuperuser`
   (asks for email, names and password; nothing is stored in git); create the first administrator with
   `python manage.py create_staff you@bank.bi --role system_admin --branch HO`, then add staff from **Administration → Staff users**.
-* Tests: `python manage.py test core_apps` (196 tests).
+* Tests: `python manage.py test core_apps` (204 tests).
 
 ## How security works
 
@@ -189,6 +189,22 @@ Schedules: equal instalments (annuity) or equal principal. Loans are classified 
 watch (31-90), substandard (91-180), doubtful (181-360), loss (over 360). Demo logins: `credit.officer@marov.test`,
 `credit.manager@marov.test`.
 
+## FX and treasury
+
+Staff portal → **Treasury & FX** (`core_apps/treasury`); mobile: `GET /api/v1/fx/rates/`, `POST /api/v1/fx/quote/`,
+`POST /api/v1/fx/convert/` (between the customer's own accounts).
+
+* **Rates**: the Treasury Dealer publishes a mid rate and spread per currency (base currency `BANK_BASE_CURRENCY`,
+  default BIF). A move above `FX_RATE_MAX_MOVE`% waits for the CFO.
+* **Customer exchange**: Teller or Customer Service (`fx.convert`) quotes and books an exchange between two accounts of
+  the same customer; from `FX_APPROVAL_LIMIT` (base equivalent) a Treasury Dealer or the CFO approves. Mobile customers
+  can exchange up to `MOBILE_FX_LIMIT`; a quote is honoured only if the rate has not changed.
+* **Interbank deals**: the Treasury Dealer records a deal with another bank (settled on our nostros); the CFO approves.
+* **Positions and limits**: open position per currency with its base-currency cost, value at mid and usage of
+  `FX_POSITION_LIMITS`; an exchange that would breach a limit is refused.
+* **Ledger**: every leg at the mid rate on 1600 (currency position) and 1601 (base equivalent), the spread straight to
+  4030; the end-of-day batch revalues positions to 4031.
+
 ## FRS coverage (Marov Bank Functional Requirements Specification)
 
 | FRS area | Status |
@@ -202,9 +218,10 @@ watch (31-90), substandard (91-180), doubtful (181-360), loss (over 360). Demo l
 | Audit (17) | Built – hash chain, verify, export |
 | Payments / ISO 20022 | Built – pacs.008, pacs.009 (core and COV), pacs.002, pacs.004, camt.056/029, camt.052/053/054/057, nostro reconciliation and vostro statements, sanctions screening, cut-offs. No live SWIFT link (outbox files), no local clearing (ACH/RTGS) |
 | Lending and credit | Built – products, applications with affordability check, tiered approval, disbursement with approval, schedules, repayments, arrears classification, write-off |
+| FX and treasury | Built – rate sheet with approval of large moves, customer exchange (counter and mobile), interbank deals, positions, limits, revaluation |
 | Mobile banking | Built – banker-linked accounts, full history incl. teller operations, transfers, cards. No cash in or out |
 
-**Not built** (outside this delivery): local clearing (ACH / RTGS), a live SWIFT connection, treasury and FX,
+**Not built** (outside this delivery): local clearing (ACH / RTGS), a live SWIFT connection, money-market and securities treasury,
 bank reconciliation and EOD batch, corporate accounts and mandates, risk register, regulatory reporting
 packs. Treat this as a secure base to extend, not a complete bank.
 

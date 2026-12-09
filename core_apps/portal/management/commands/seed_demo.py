@@ -80,6 +80,13 @@ class Command(BaseCommand):
                                        method="declining", min_amount=Decimal("100"), max_amount=Decimal("20000"),
                                        min_term=3, max_term=48, fee_percent=Decimal("1.5"), penalty_rate=Decimal("24"),
                                        created_by=User.objects.get(email="credit.manager@marov.test"))
+        from core_apps.treasury.models import FxRate
+        from core_apps.treasury.services import publish_rate
+
+        if not FxRate.objects.exists():
+            dealer = User.objects.get(email="treasury.dealer@marov.test")
+            publish_rate(dealer=dealer, currency="USD", mid=Decimal("2900"), spread_percent=Decimal("1"))
+            publish_rate(dealer=dealer, currency="EUR", mid=Decimal("3150"), spread_percent=Decimal("1.5"))
         self.stdout.write(self.style.SUCCESS(
             f"Demo data ready. Staff logins: <role>@marov.test (e.g. teller@marov.test) / password {DEMO_PASSWORD}. "
             f"Mobile logins: customer1@marov.test, customer2@marov.test / same password. "
