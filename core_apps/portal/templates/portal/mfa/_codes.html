@@ -1,0 +1,5 @@
+{% load portal_tags %}
+<h1>Your recovery codes</h1>
+<p class="sub">Each code lets you sign in once if you lose your phone. Write them down or print this page and keep them somewhere safe. They are shown only now.</p>
+<div class="card" style="max-width:420px"><ol style="font-family:monospace;font-size:16px;line-height:1.8;margin:0">{% for c in codes %}<li>{{ c }}</li>{% endfor %}</ol></div>
+<p><a class="btn" href="{{ next }}">{% icon "check" 16 %} I have saved them, continue</a></p>

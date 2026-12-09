@@ -1,0 +1,18 @@
+{% extends "portal/base.html" %}{% load portal_tags %}
+{% block title %}Confirm sign in{% endblock %}
+{% block bare %}
+<div class="login-wrap"><div class="login-card">
+  <div class="brand"><span class="logo">{% icon "landmark" 18 %}</span> Marov Bank</div>
+  <h1>Confirm it's you</h1>
+  <p class="sub">Enter the 6-digit code shown in your authenticator app for {{ request.user.email }}. Lost your phone? Enter one of your recovery codes instead.</p>
+  {% for message in messages %}<div class="alert {{ message.tags|default:'info' }}">{{ message }}</div>{% endfor %}
+  <form method="post">{% csrf_token %}
+    <label for="code">Code</label>
+    <input id="code" name="code" inputmode="numeric" autocomplete="one-time-code" autofocus required maxlength="20" style="font-size:22px;letter-spacing:4px;text-align:center">
+    <input type="hidden" name="next" value="{{ next }}">
+    <button class="btn" style="width:100%;justify-content:center;margin-top:14px" type="submit">{% icon "lock" 16 %} Confirm</button>
+  </form>
+  <form method="post" action="{% url 'portal:logout' %}" style="margin-top:12px">{% csrf_token %}<button class="btn secondary sm" type="submit">Sign out</button></form>
+  <p class="muted" style="font-size:12px;margin:18px 0 0">No phone and no recovery code? Ask your System Administrator to reset your MFA.</p>
+</div></div>
+{% endblock %}

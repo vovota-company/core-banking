@@ -1,0 +1,15 @@
+{% extends "portal/base.html" %}{% load portal_tags %}
+{% block title %}Security{% endblock %}
+{% block content %}
+<h1>Security</h1>
+<div class="card" style="max-width:620px">
+  <p>Two-step sign in is <strong>on</strong> since {{ enrolment.confirmed_at|date:"Y-m-d H:i" }}. Last code used {{ enrolment.last_used_at|date:"Y-m-d H:i"|default:"—" }}.</p>
+  <p>Unused recovery codes: <strong>{{ left }}</strong> of 8.</p>
+  <form method="post" action="{% url 'portal:mfa_regenerate' %}">{% csrf_token %}
+    <label for="code">Make new recovery codes (the old ones stop working). Current code from your app:</label>
+    <input id="code" name="code" inputmode="numeric" maxlength="6" required style="max-width:160px">
+    <button class="btn secondary" type="submit">{% icon "key" 16 %} New recovery codes</button>
+  </form>
+  <p class="muted" style="font-size:13px;margin-top:14px">New phone? Ask your System Administrator to reset your MFA, then enrol the new phone at your next sign-in.</p>
+</div>
+{% endblock %}

@@ -74,3 +74,22 @@ class AuditEvent(models.Model):
                 return False, count, event.ref
             prev = event.hash
         return True, count, ""
+
+
+class StaffMFA(models.Model):
+    """A staff member's authenticator app (TOTP) enrolment. One per user; reset by deleting it."""
+
+    user = models.OneToOneField(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="staff_mfa")
+    secret_encrypted = models.TextField()
+    confirmed_at = models.DateTimeField(null=True, blank=True)
+    last_step = models.BigIntegerField(null=True, blank=True, help_text="Last accepted time step (no code reuse)")
+    last_used_at = models.DateTimeField(null=True, blank=True)
+    recovery_codes = models.JSONField(default=list, blank=True, help_text="Hashes of unused recovery codes")
+    created_at = models.DateTimeField(default=timezone.now, editable=False)
+
+    def __str__(self) -> str:
+        return f"MFA {self.user_id} {'active' if self.confirmed_at else 'pending'}"
+
+    @property
+    def is_active(self) -> bool:
+        return self.confirmed_at is not None

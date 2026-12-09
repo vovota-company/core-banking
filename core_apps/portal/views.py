@@ -207,6 +207,22 @@ def user_reset(request, pk):
     return render(request, "portal/user_created.html", {"staff": target, "temp_password": temp, "reset": True})
 
 
+@require_perm("users.manage")
+@require_POST
+def user_mfa_reset(request, pk):
+    """Lost phone: remove the enrolment so the user enrols a new authenticator at next sign-in."""
+    from .models import StaffMFA
+
+    target = get_object_or_404(User.objects.exclude(role=User.Role.CUSTOMER), pk=pk)
+    if not _guard_target(request, target):
+        return redirect("portal:users")
+    deleted, _ = StaffMFA.objects.filter(user=target).delete()
+    audit(request, "staff_mfa_reset", object_type="user", object_id=str(target.pk), detail=target.email)
+    messages.success(request, f"MFA reset for {target.email}: they enrol a new authenticator app at next sign-in."
+                     if deleted else f"{target.email} had no MFA enrolment.")
+    return redirect("portal:users")
+
+
 # -------------------------------------------------------------------- audit trail
 def _audit_queryset(request):
     form = AuditFilterForm(request.GET or None)

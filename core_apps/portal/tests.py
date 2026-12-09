@@ -12,7 +12,7 @@ from core_apps.approvals import services as approvals
 from core_apps.approvals.models import ApprovalRequest
 from core_apps.aml import services as aml
 from core_apps.aml.models import AMLAlert, AMLNote
-from core_apps.common.testing import TEST_PASSWORD, BankingTestCase, kyc_upload, open_account
+from core_apps.common.testing import TEST_PASSWORD, BankingTestCase, kyc_upload, open_account, staff_user
 from core_apps.customers import services as kyc
 from core_apps.customers.models import KYCCase
 from core_apps.ledger.models import ChartAccount, Journal, JournalLine
@@ -574,3 +574,135 @@ class MobileLoginTests(PortalBase):
         res = self.client.post("/api/v1/auth/login/", {"email": "teller@bank.test", "password": TEST_PASSWORD},
                                format="json")
         self.assertEqual(res.status_code, 401)
+
+
+# ------------------------------------------------------------------ staff MFA
+import re as _re  # noqa: E402
+import time as _time  # noqa: E402
+
+from django.core.management import call_command  # noqa: E402
+
+from core_apps.portal import mfa  # noqa: E402
+from core_apps.portal.models import StaffMFA  # noqa: E402
+
+
+class TotpUnitTests(BankingTestCase):
+    def test_rfc6238_vector(self):
+        secret = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"  # "12345678901234567890"
+        self.assertEqual(mfa.code_at(secret, 59 // 30), "287082")
+        self.assertEqual(mfa.code_at(secret, 1111111109 // 30), "081804")
+
+    def test_drift_and_replay(self):
+        secret, now = mfa.new_secret(), 1_800_000_000
+        step = mfa.current_step(now)
+        self.assertEqual(mfa.verify(secret, mfa.code_at(secret, step - 1), now=now), step - 1)
+        self.assertIsNone(mfa.verify(secret, mfa.code_at(secret, step - 3), now=now))
+        self.assertIsNone(mfa.verify(secret, mfa.code_at(secret, step), last_step=step, now=now))
+
+    def test_secret_encrypted_at_rest(self):
+        secret = mfa.new_secret()
+        token = mfa.encrypt(secret)
+        self.assertNotIn(secret, token)
+        self.assertEqual(mfa.decrypt(token), secret)
+
+
+class StaffMFATests(BankingTestCase):
+    staff_mfa = True
+
+    def setUp(self):
+        super().setUp()
+        self.teller = staff_user("teller")
+        self.admin = staff_user("system_admin", email="sysadmin@bank.test")
+
+    def sign_in(self, user):
+        return self.client.post(reverse("portal:login"), {"username": user.email, "password": TEST_PASSWORD})
+
+    def current_code(self, user):
+        e = StaffMFA.objects.get(user=user)
+        return mfa.code_at(mfa.decrypt(e.secret_encrypted), mfa.current_step())
+
+    def enrol(self, user):
+        self.sign_in(user)
+        self.client.get(reverse("portal:mfa_setup"))
+        res = self.client.post(reverse("portal:mfa_setup"), {"code": self.current_code(user)})
+        return res.context["codes"]
+
+    def test_staff_pages_need_enrolment_then_a_code(self):
+        self.sign_in(self.teller)
+        res = self.client.get(reverse("portal:dashboard"))
+        self.assertRedirects(res, reverse("portal:mfa") + "?next=%2Fstaff%2F", fetch_redirect_response=False)
+        res = self.client.get(reverse("portal:mfa"))
+        self.assertEqual(res.status_code, 302)
+        self.assertIn(reverse("portal:mfa_setup"), res.url)
+        setup = self.client.get(reverse("portal:mfa_setup"))
+        self.assertContains(setup, "<svg")
+        self.assertNotIn("menu", setup.context)  # no navigation before the second step
+        enrolment = StaffMFA.objects.get(user=self.teller)
+        self.assertIsNone(enrolment.confirmed_at)
+        self.client.post(reverse("portal:mfa_setup"), {"code": "000000"})
+        res = self.client.post(reverse("portal:mfa_setup"), {"code": self.current_code(self.teller)})
+        self.assertEqual(len(res.context["codes"]), 8)
+        self.assertEqual(self.client.get(reverse("portal:dashboard")).status_code, 200)
+        self.assertTrue(AuditEvent.objects.filter(action="mfa_enrolled").exists())
+        self.assertTrue(AuditEvent.objects.filter(action="mfa_failed").exists())
+
+        # next session: a code is needed again, and the same code cannot be reused
+        self.client.post(reverse("portal:logout"))
+        self.sign_in(self.teller)
+        self.assertEqual(self.client.get(reverse("portal:dashboard")).status_code, 302)
+        used = self.current_code(self.teller)
+        self.client.post(reverse("portal:mfa"), {"code": used})
+        self.assertEqual(self.client.get(reverse("portal:dashboard")).status_code, 302)
+        StaffMFA.objects.filter(user=self.teller).update(last_step=mfa.current_step() - 5)
+        res = self.client.post(reverse("portal:mfa"), {"code": self.current_code(self.teller), "next": "/staff/"})
+        self.assertRedirects(res, "/staff/", fetch_redirect_response=False)
+        self.assertEqual(self.client.get(reverse("portal:dashboard")).status_code, 200)
+
+    def test_recovery_code_works_once(self):
+        codes = self.enrol(self.teller)
+        self.client.post(reverse("portal:logout"))
+        self.sign_in(self.teller)
+        self.client.post(reverse("portal:mfa"), {"code": codes[0].lower()})
+        self.assertEqual(self.client.get(reverse("portal:dashboard")).status_code, 200)
+        self.assertEqual(len(StaffMFA.objects.get(user=self.teller).recovery_codes), 7)
+        self.client.post(reverse("portal:logout"))
+        self.sign_in(self.teller)
+        self.client.post(reverse("portal:mfa"), {"code": codes[0]})
+        self.assertEqual(self.client.get(reverse("portal:dashboard")).status_code, 302)
+
+    def test_five_wrong_codes_sign_out(self):
+        self.enrol(self.teller)
+        self.client.post(reverse("portal:logout"))
+        self.sign_in(self.teller)
+        for _ in range(5):
+            res = self.client.post(reverse("portal:mfa"), {"code": "123456"})
+        self.assertRedirects(res, reverse("portal:login"), fetch_redirect_response=False)
+        self.assertTrue(AuditEvent.objects.filter(action="mfa_locked_out").exists())
+        self.assertEqual(self.client.get(reverse("portal:dashboard")).status_code, 302)
+
+    def test_admin_resets_lost_phone(self):
+        self.enrol(self.teller)
+        self.client.post(reverse("portal:logout"))
+        self.enrol(self.admin)
+        self.client.post(reverse("portal:user_mfa_reset", kwargs={"pk": self.teller.pk}))
+        self.assertFalse(StaffMFA.objects.filter(user=self.teller).exists())
+        self.assertTrue(AuditEvent.objects.filter(action="staff_mfa_reset").exists())
+        call_command("reset_staff_mfa", self.admin.email, stdout=open("/dev/null", "w"))
+        self.assertFalse(StaffMFA.objects.filter(user=self.admin).exists())
+
+    def test_django_admin_also_needs_the_code(self):
+        root = User.objects.create_superuser(email="root@bank.test", password=TEST_PASSWORD, first_name="R",
+                                             last_name="Oot")
+        self.client.login(email=root.email, password=TEST_PASSWORD)
+        res = self.client.get("/admin/")
+        self.assertEqual(res.status_code, 302)
+        self.assertIn(reverse("portal:mfa"), res.url)
+
+    def test_next_cannot_leave_the_site(self):
+        self.enrol(self.teller)
+        self.client.post(reverse("portal:logout"))
+        self.sign_in(self.teller)
+        StaffMFA.objects.filter(user=self.teller).update(last_step=0)
+        res = self.client.post(reverse("portal:mfa"), {"code": self.current_code(self.teller),
+                                                       "next": "https://evil.example/"})
+        self.assertRedirects(res, reverse("portal:dashboard"), fetch_redirect_response=False)

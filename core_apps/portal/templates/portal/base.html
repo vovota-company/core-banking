@@ -117,6 +117,7 @@
         <span><b>{{ request.user.full_name|default:request.user.email }}</b></span>
         <span class="chip">{{ request.user.get_role_display }}</span>
         {% if request.user.branch %}<span class="chip">{% icon "building" 13 %} {{ request.user.branch.name }}</span>{% endif %}
+        <a href="{% url 'portal:mfa_manage' %}" title="Security (authenticator app)">{% icon "lock" 16 %}</a>
         <a href="{% url 'portal:password_change' %}" title="Change password">{% icon "key" 16 %}</a>
         <form method="post" action="{% url 'portal:logout' %}">{% csrf_token %}<button type="submit">{% icon "logout" 16 %} Sign out</button></form>
       </div>

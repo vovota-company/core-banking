@@ -17,9 +17,14 @@ TEST_PASSWORD = "Str0ng!Passw0rd#42"
 class BankingTestCase(APITestCase):
     """Base class: clears the cache (throttles, lockouts) between tests."""
 
+    staff_mfa = False  # MFA tests switch the second sign-in step on
+
     def setUp(self):
         super().setUp()
         cache.clear()
+        mfa_setting = override_settings(STAFF_MFA_REQUIRED=self.staff_mfa)
+        mfa_setting.enable()
+        self.addCleanup(mfa_setting.disable)
 
     @staticmethod
     def make_user(email="alice@example.com", **extra) -> User:
