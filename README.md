@@ -27,7 +27,9 @@ python manage.py runserver
   (every role has `<role>@marov.test`, e.g. `branch.manager@marov.test`, `kyc.analyst@marov.test`, `cfo@marov.test`).
 * Mobile banking API docs: <http://127.0.0.1:8000/api/v1/schema/swagger-ui/> – demo mobile logins
   `customer1@marov.test` / `customer2@marov.test`, same password.
-* Real installation: skip `seed_demo`; create the first administrator with
+* Django admin: <http://127.0.0.1:8000/admin/> – demo superuser `admin@marov.test`, same password.
+* Real installation: skip `seed_demo`; create the Django superuser with `python manage.py createsuperuser`
+  (asks for email, names and password; nothing is stored in git); create the first administrator with
   `python manage.py create_staff you@bank.bi --role system_admin --branch HO`, then add staff from **Administration → Staff users**.
 * Tests: `python manage.py test core_apps` (165 tests).
 

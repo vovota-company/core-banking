@@ -38,6 +38,9 @@ class Command(BaseCommand):
                 User.objects.create_user(email=email, password=DEMO_PASSWORD, role=role, branch=ho if head else bjm,
                                          first_name=role.replace("_", " ").title(), last_name="Demo",
                                          is_email_verified=True)
+        if not User.objects.filter(email="admin@marov.test").exists():
+            User.objects.create_superuser(email="admin@marov.test", password=DEMO_PASSWORD, branch=ho,
+                                          first_name="Django", last_name="Admin")
         teller = User.objects.get(email="teller@marov.test")
         banker = User.objects.get(email="customer.service@marov.test")
         for i, (fn, ln) in enumerate([("Aline", "Ndayisenga"), ("Jean", "Niyonzima")], 1):
@@ -68,7 +71,8 @@ class Command(BaseCommand):
             assert mobile.mobile_accounts.filter(pk=acct.pk).exists()
         self.stdout.write(self.style.SUCCESS(
             f"Demo data ready. Staff logins: <role>@marov.test (e.g. teller@marov.test) / password {DEMO_PASSWORD}. "
-            f"Mobile logins: customer1@marov.test, customer2@marov.test / same password."))
+            f"Mobile logins: customer1@marov.test, customer2@marov.test / same password. "
+            f"Django admin (/admin/): admin@marov.test / same password."))
 
 
 def _picture(text: str, size=(640, 400)) -> bytes:
